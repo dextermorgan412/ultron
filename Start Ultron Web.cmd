@@ -36,7 +36,7 @@ if errorlevel 1 (
 rem --- Ensure environment ----------------------------------------------------
 if not exist ".venv\Scripts\ultron.exe" (
     echo   First run: installing Python dependencies. This can take a few minutes...
-    call uv sync --extra desktop --extra voice --extra browser --extra dev --group desktop-native
+    call uv sync --extra desktop --extra ultron-desktop --extra voice --extra browser --extra inference-google --extra dev --group desktop-native
     if errorlevel 1 goto :failed
 )
 
@@ -84,3 +84,5 @@ echo.
 echo   [ERROR] ULTRON failed to start. Server log: %USERPROFILE%\.openjarvis\server.log
 pause
 exit /b 1
+
+

@@ -73,7 +73,7 @@ PROVIDERS: tuple[Provider, ...] = (
         env_key="GEMINI_API_KEY",
         local=False,
         engine="cloud",
-        models=("gemini-3-flash", "gemini-2.5-flash", "gemini-2.5-pro"),
+        models=("gemini-3.8-flash", "gemini-3.5-flash", "gemini-pro-latest"),
     ),
     Provider(
         id="groq",
@@ -81,7 +81,11 @@ PROVIDERS: tuple[Provider, ...] = (
         env_key="GROQ_API_KEY",
         local=False,
         engine="cloud",
-        models=("groq/llama-3.3-70b-versatile", "groq/llama-3.1-8b-instant"),
+        models=(
+            "groq/openai/gpt-oss-120b",
+            "groq/openai/gpt-oss-20b",
+            "groq/qwen/qwen3.8-27b",
+        ),
     ),
     Provider(
         id="cerebras",

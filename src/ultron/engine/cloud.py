@@ -100,13 +100,12 @@ _ANTHROPIC_FIXED_SAMPLING_PREFIXES = (
     "claude-haiku-5-5",
 )
 _GOOGLE_MODELS = [
-    "gemini-2.5-pro",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash",
+    "gemini-pro-latest",
+    "gemini-flash-latest",
     "gemini-2.5-flash",
-    "gemini-3-pro",
-    "gemini-3-flash",
-    "gemini-3.1-pro-preview",
-    "gemini-3.1-flash-lite-preview",
-    "gemini-3-flash-preview",
+    "gemini-2.5-pro",
 ]
 _MINIMAX_MODELS = [
     "MiniMax-M3",
@@ -163,10 +162,10 @@ _CODEX_MODELS = [
 # is unambiguous. Any current gateway model ID works as "<provider>/<id>";
 # these are the popular defaults (GET /v1/models lists the live catalogue).
 _GROQ_MODELS = [
-    "groq/llama-3.3-70b-versatile",
-    "groq/llama-3.1-8b-instant",
     "groq/openai/gpt-oss-120b",
     "groq/openai/gpt-oss-20b",
+    "groq/qwen/qwen3.8-27b",
+    "groq/allam-2-7b",
 ]
 _CEREBRAS_MODELS = [
     "cerebras/llama-3.3-70b",

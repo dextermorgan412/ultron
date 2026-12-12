@@ -105,6 +105,34 @@ def get_required_credentials(tool_name: str) -> list[str]:
     return [k for k in TOOL_CREDENTIALS.get(tool_name, []) if k not in optional]
 
 
+def load_env_file(path: Path | None = None) -> int:
+    """Load ``KEY=VALUE`` pairs from ``cloud-keys.env`` into ``os.environ``.
+
+    Existing environment variables win, so an explicitly exported key is never
+    overwritten. Returns the number of keys loaded. The file is read with
+    ``utf-8-sig`` so Notepad's BOM does not corrupt the first key name.
+    """
+    p = Path(path) if path else _default_path().with_name("cloud-keys.env")
+    if not p.exists():
+        return 0
+    loaded = 0
+    try:
+        lines = p.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return 0
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        name = name.strip()
+        value = value.strip().strip('"').strip("'")
+        if name and value and not os.environ.get(name):
+            os.environ[name] = value
+            loaded += 1
+    return loaded
+
+
 def load_credentials(path: Path | None = None) -> dict[str, dict[str, str]]:
     """Load credentials, preserving malformed input as a recoverable backup."""
     p = Path(path) if path else _default_path()

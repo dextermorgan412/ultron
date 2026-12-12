@@ -13,7 +13,7 @@ if not exist ".venv\Scripts\pythonw.exe" (
         powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/install.ps1 | iex"
         set "PATH=%USERPROFILE%\.local\bin;%PATH%"
     )
-    call uv sync --extra desktop --extra voice --extra browser --extra dev --group desktop-native
+    call uv sync --extra desktop --extra ultron-desktop --extra voice --extra browser --extra inference-google --extra dev --group desktop-native
     if errorlevel 1 goto :failed
 
     if not exist "src\ultron\server\static\index.html" (
@@ -53,3 +53,5 @@ echo.
 echo   [ERROR] ULTRON setup failed. The message above shows why.
 pause
 exit /b 1
+
+

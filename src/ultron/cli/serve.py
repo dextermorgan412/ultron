@@ -232,6 +232,9 @@ def serve(
     # Tool credentials saved through the browser UI live in the Ultron
     # credential store. Restore them before engines and tools are constructed
     # so availability checks and tool instances see the same environment.
+    from ultron.core.credentials import load_env_file
+
+    load_env_file()
     inject_credentials()
 
     config = load_config()
