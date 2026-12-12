@@ -27,6 +27,8 @@ _OPENAI_PREFIXES = ("gpt-", "o1-", "o3-", "o4-", "chatgpt-")
 _ANTHROPIC_PREFIXES = ("claude-",)
 _GOOGLE_PREFIXES = ("gemini-",)
 _MINIMAX_PREFIXES = ("MiniMax-",)
+_GROQ_PREFIX = "groq/"
+_CEREBRAS_PREFIX = "cerebras/"
 # Atlas Cloud IDs are already "vendor/model", so they must be recognised by
 # their routing prefix before the generic '"/" means OpenRouter' fallback
 # below — otherwise "atlascloud/openai/gpt-4.1-mini" is sent to OpenRouter.
@@ -66,6 +68,8 @@ def _load_keys() -> dict[str, str]:
         "OPENROUTER_API_KEY",
         "MINIMAX_API_KEY",
         "ATLASCLOUD_API_KEY",
+        "GROQ_API_KEY",
+        "CEREBRAS_API_KEY",
     ):
         val = os.environ.get(name)
         if val:
@@ -87,6 +91,10 @@ def get_provider(model: str) -> str | None:
         return "google"
     if any(model.startswith(p) for p in _MINIMAX_PREFIXES):
         return "minimax"
+    if model.startswith(_GROQ_PREFIX):
+        return "groq"
+    if model.startswith(_CEREBRAS_PREFIX):
+        return "cerebras"
     if model.startswith(_ATLASCLOUD_PREFIX):
         return "atlascloud"
     if any(model.startswith(org) for org in _LOCAL_HF_ORGS):
@@ -437,6 +445,36 @@ async def stream_cloud(
             max_tokens,
             base_url="https://api.minimax.io/v1",
             api_key_name="MINIMAX_API_KEY",
+        ):
+            yield token
+
+    elif provider == "groq":
+        keys = _load_keys()
+        api_key = keys.get("GROQ_API_KEY", "")
+        if not api_key:
+            raise ValueError("GROQ_API_KEY not set — add it in the Cloud Models tab")
+        async for token in _stream_openai(
+            model.removeprefix(_GROQ_PREFIX),
+            messages,
+            temperature,
+            max_tokens,
+            base_url="https://api.groq.com/openai/v1",
+            api_key_name="GROQ_API_KEY",
+        ):
+            yield token
+
+    elif provider == "cerebras":
+        keys = _load_keys()
+        api_key = keys.get("CEREBRAS_API_KEY", "")
+        if not api_key:
+            raise ValueError("CEREBRAS_API_KEY not set — add it in the Cloud Models tab")
+        async for token in _stream_openai(
+            model.removeprefix(_CEREBRAS_PREFIX),
+            messages,
+            temperature,
+            max_tokens,
+            base_url="https://api.cerebras.ai/v1",
+            api_key_name="CEREBRAS_API_KEY",
         ):
             yield token
 

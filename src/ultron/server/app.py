@@ -486,6 +486,9 @@ def create_app(
     from ultron.server.ultron_brain import ultron_router
 
     app.include_router(ultron_router)
+    from ultron.server.centres_router import router as centres_router
+
+    app.include_router(centres_router)
     app_tracker.start()  # Windows app-usage sampler (app names only, local DB)
     assistant_tools.start()  # reminders + daily morning brief
     include_all_routes(app)

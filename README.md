@@ -50,6 +50,25 @@ Most "personal" assistants send every word you say to someone else's server and 
 - 📱 **Telegram bot.** Text or voice notes in, voice replies out, locked to your own chat.
 - 🛡️ **Safety built in.** Secret/OTP/card redaction before anything reaches a model, approval gates on side effects, an action log, CSRF + DNS-rebinding protection.
 - 🧪 **The whole OpenJarvis framework.** Agents, skills, presets, memory backends, evals and the learning loop are all still here via the `ultron` CLI.
+- 🧠 **ULTRON Centres.** Mission control for hybrid local/cloud routing, six intelligence modes, OSINT investigations, deep research with citations, plugin/MCP management, the Knowledge Vault, unified memory, automation and a security audit — all at `/centres` in the HUD.
+
+---
+
+## One-click start (Windows)
+
+Double-click **`Start Ultron.cmd`** in the project folder. On first run it installs
+everything it needs (uv, Python environment, interface build, local model), then
+opens ULTRON at <http://127.0.0.1:8000>. Later launches just start the server.
+Closing the window stops ULTRON.
+
+The same helpers are available from a terminal:
+
+```bash
+uv run ultron centres overview     # providers, credentials, latency stats
+uv run ultron centres plan "text"  # see how a request would be routed
+uv run ultron centres osint example.com
+uv run ultron centres research "topic"
+```
 
 ---
 

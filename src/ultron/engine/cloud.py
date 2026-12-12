@@ -159,6 +159,22 @@ _CODEX_MODELS = [
     "codex/gpt-5-mini-2025-08-07",
 ]
 
+# Groq / Cerebras — OpenAI-compatible hosted inference, prefixed so routing
+# is unambiguous. Any current gateway model ID works as "<provider>/<id>";
+# these are the popular defaults (GET /v1/models lists the live catalogue).
+_GROQ_MODELS = [
+    "groq/llama-3.3-70b-versatile",
+    "groq/llama-3.1-8b-instant",
+    "groq/openai/gpt-oss-120b",
+    "groq/openai/gpt-oss-20b",
+]
+_CEREBRAS_MODELS = [
+    "cerebras/llama-3.3-70b",
+    "cerebras/llama3.1-8b",
+    "cerebras/qwen-3-32b",
+    "cerebras/gpt-oss-120b",
+]
+
 
 def _is_minimax_model(model: str) -> bool:
     return model.lower().startswith("minimax")
@@ -180,6 +196,14 @@ def _is_codex_model(model: str) -> bool:
     return model.startswith("codex/")
 
 
+def _is_groq_model(model: str) -> bool:
+    return model.startswith("groq/")
+
+
+def _is_cerebras_model(model: str) -> bool:
+    return model.startswith("cerebras/")
+
+
 def _is_anthropic_model(model: str) -> bool:
     # Aggregator-prefixed IDs are excluded: "atlascloud/anthropic/claude-*"
     # contains "claude" but must go to the aggregator, not the Anthropic SDK.
@@ -187,6 +211,8 @@ def _is_anthropic_model(model: str) -> bool:
         "claude" in model.lower()
         and not _is_openrouter_model(model)
         and not _is_atlascloud_model(model)
+        and not _is_groq_model(model)
+        and not _is_cerebras_model(model)
     )
 
 
@@ -195,6 +221,8 @@ def _is_google_model(model: str) -> bool:
         "gemini" in model.lower()
         and not _is_openrouter_model(model)
         and not _is_atlascloud_model(model)
+        and not _is_groq_model(model)
+        and not _is_cerebras_model(model)
     )
 
 
@@ -424,6 +452,8 @@ class CloudEngine(InferenceEngine):
         self._atlascloud_client: Any = None
         self._minimax_client: Any = None
         self._deepseek_client: Any = None
+        self._groq_client: Any = None
+        self._cerebras_client: Any = None
         self._codex_client: Any = None
         # Gemini thought_signatures: tool_call_id -> signature bytes
         self._thought_sigs: Dict[str, bytes] = {}
@@ -495,6 +525,28 @@ class CloudEngine(InferenceEngine):
                 self._deepseek_client = openai.OpenAI(
                     base_url="https://api.deepseek.com/v1",
                     api_key=deepseek_key,
+                )
+            except ImportError:
+                pass
+        groq_key = os.environ.get("GROQ_API_KEY")
+        if groq_key:
+            try:
+                import openai
+
+                self._groq_client = openai.OpenAI(
+                    base_url="https://api.groq.com/openai/v1",
+                    api_key=groq_key,
+                )
+            except ImportError:
+                pass
+        cerebras_key = os.environ.get("CEREBRAS_API_KEY")
+        if cerebras_key:
+            try:
+                import openai
+
+                self._cerebras_client = openai.OpenAI(
+                    base_url="https://api.cerebras.ai/v1",
+                    api_key=cerebras_key,
                 )
             except ImportError:
                 pass
@@ -1092,6 +1144,78 @@ class CloudEngine(InferenceEngine):
             ]
         return result
 
+    def _generate_openai_compatible(
+        self,
+        messages: Sequence[Message],
+        *,
+        provider: str,
+        client: Any,
+        model: str,
+        temperature: float,
+        max_tokens: int,
+        prefix: str = "",
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """Generic non-streaming call for prefixed OpenAI-compatible gateways.
+
+        Used by Groq and Cerebras (both expose the OpenAI chat API). ``model``
+        arrives prefixed (e.g. ``groq/llama-3.3-70b-versatile``); the prefix is
+        stripped before the upstream call.
+        """
+        if client is None:
+            env_name = f"{provider.upper()}_API_KEY"
+            raise EngineConnectionError(
+                f"{provider} client not available — set {env_name}"
+            )
+        actual_model = model.removeprefix(prefix) if prefix else model
+        create_kwargs: Dict[str, Any] = {
+            "model": actual_model,
+            "messages": messages_to_dicts(messages),
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
+        response_format = kwargs.pop("response_format", None)
+        if response_format is not None:
+            create_kwargs["response_format"] = response_format
+        tools = kwargs.pop("tools", None)
+        if tools:
+            create_kwargs["tools"] = tools
+        tool_choice = kwargs.pop("tool_choice", None)
+        if tool_choice is not None:
+            create_kwargs["tool_choice"] = tool_choice
+        t0 = time.monotonic()
+        resp = _chat_completion_with_temperature_retry(client, create_kwargs)
+        elapsed = time.monotonic() - t0
+        choice = _first_choice_or_raise(resp, provider=provider, model=actual_model)
+        usage = resp.usage
+        prompt_tokens = usage.prompt_tokens if usage else 0
+        completion_tokens = usage.completion_tokens if usage else 0
+        result: Dict[str, Any] = {
+            "content": choice.message.content or "",
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": (usage.total_tokens if usage else 0),
+            },
+            "model": resp.model,
+            "finish_reason": choice.finish_reason or "stop",
+            "cost_usd": estimate_cost(model, prompt_tokens, completion_tokens),
+            "ttft": elapsed,
+        }
+        if getattr(choice.message, "tool_calls", None):
+            result["tool_calls"] = [
+                {
+                    "id": tc.id,
+                    "type": tc.type,
+                    "function": {
+                        "name": tc.function.name,
+                        "arguments": tc.function.arguments,
+                    },
+                }
+                for tc in choice.message.tool_calls
+            ]
+        return result
+
     def _generate_atlascloud(
         self,
         messages: Sequence[Message],
@@ -1287,6 +1411,22 @@ class CloudEngine(InferenceEngine):
         )
         if _is_codex_model(model):
             return self._generate_codex(messages, **kw)
+        if _is_groq_model(model):
+            return self._generate_openai_compatible(
+                messages,
+                provider="Groq",
+                client=self._groq_client,
+                prefix="groq/",
+                **kw,
+            )
+        if _is_cerebras_model(model):
+            return self._generate_openai_compatible(
+                messages,
+                provider="Cerebras",
+                client=self._cerebras_client,
+                prefix="cerebras/",
+                **kw,
+            )
         if _is_openrouter_model(model):
             return self._generate_openrouter(messages, **kw)
         if _is_atlascloud_model(model):
@@ -1318,6 +1458,24 @@ class CloudEngine(InferenceEngine):
         )
         if _is_codex_model(model):
             async for token in self._stream_codex(messages, **kw):
+                yield token
+        elif _is_groq_model(model):
+            async for token in self._stream_openai_compatible(
+                messages,
+                provider="Groq",
+                client=self._groq_client,
+                prefix="groq/",
+                **kw,
+            ):
+                yield token
+        elif _is_cerebras_model(model):
+            async for token in self._stream_openai_compatible(
+                messages,
+                provider="Cerebras",
+                client=self._cerebras_client,
+                prefix="cerebras/",
+                **kw,
+            ):
                 yield token
         elif _is_openrouter_model(model):
             async for token in self._stream_openrouter(messages, **kw):
@@ -1683,6 +1841,44 @@ class CloudEngine(InferenceEngine):
             if delta and delta.content:
                 yield delta.content
 
+    async def _stream_openai_compatible(
+        self,
+        messages: Sequence[Message],
+        *,
+        provider: str,
+        client: Any,
+        model: str,
+        temperature: float,
+        max_tokens: int,
+        prefix: str = "",
+        **kwargs: Any,
+    ) -> AsyncIterator[str]:
+        """Generic streaming call for prefixed OpenAI-compatible gateways."""
+        if client is None:
+            env_name = f"{provider.upper()}_API_KEY"
+            raise EngineConnectionError(
+                f"{provider} client not available — set {env_name}"
+            )
+        actual_model = model.removeprefix(prefix) if prefix else model
+        create_kwargs: Dict[str, Any] = {
+            "model": actual_model,
+            "messages": messages_to_dicts(messages),
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "stream": True,
+        }
+        tools = kwargs.pop("tools", None)
+        if tools:
+            create_kwargs["tools"] = tools
+        tool_choice = kwargs.pop("tool_choice", None)
+        if tool_choice is not None:
+            create_kwargs["tool_choice"] = tool_choice
+        resp = _chat_completion_with_temperature_retry(client, create_kwargs)
+        for chunk in resp:
+            delta = chunk.choices[0].delta if chunk.choices else None
+            if delta and delta.content:
+                yield delta.content
+
     async def _stream_atlascloud(
         self,
         messages: Sequence[Message],
@@ -2022,6 +2218,10 @@ class CloudEngine(InferenceEngine):
             models.extend(_DEEPSEEK_MODELS)
         if self._codex_client is not None:
             models.extend(_CODEX_MODELS)
+        if self._groq_client is not None:
+            models.extend(_GROQ_MODELS)
+        if self._cerebras_client is not None:
+            models.extend(_CEREBRAS_MODELS)
         return models
 
     def _client_for_model(self, model: str) -> Any:
@@ -2039,6 +2239,10 @@ class CloudEngine(InferenceEngine):
         """
         if _is_codex_model(model):
             return self._codex_client
+        if _is_groq_model(model):
+            return self._groq_client
+        if _is_cerebras_model(model):
+            return self._cerebras_client
         if _is_openrouter_model(model):
             return self._openrouter_client
         if _is_atlascloud_model(model):
@@ -2078,6 +2282,8 @@ class CloudEngine(InferenceEngine):
             or self._minimax_client is not None
             or self._deepseek_client is not None
             or self._codex_client is not None
+            or self._groq_client is not None
+            or self._cerebras_client is not None
         )
 
     def close(self) -> None:
@@ -2111,6 +2317,14 @@ class CloudEngine(InferenceEngine):
             self._deepseek_client = None
         if self._codex_client is not None:
             self._codex_client = None
+        if self._groq_client is not None:
+            if hasattr(self._groq_client, "close"):
+                self._groq_client.close()
+            self._groq_client = None
+        if self._cerebras_client is not None:
+            if hasattr(self._cerebras_client, "close"):
+                self._cerebras_client.close()
+            self._cerebras_client = None
 
 
 __all__ = ["CloudEngine", "PRICING", "_annotate_anthropic_cache", "estimate_cost"]

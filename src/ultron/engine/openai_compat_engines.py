@@ -20,6 +20,10 @@ _ENGINES = {
     "uzu": ("UzuEngine", "http://localhost:8000", ""),
     "apple_fm": ("AppleFmEngine", "http://localhost:8079", "/v1"),
     "lemonade": ("LemonadeEngine", "http://localhost:13305", "/v1"),
+    # Hosted OpenAI-compatible providers. Host excludes the "/v1" prefix
+    # (the engine appends it); env keys GROQ_API_KEY / CEREBRAS_API_KEY.
+    "groq": ("GroqEngine", "https://api.groq.com/openai", "/v1"),
+    "cerebras": ("CerebrasEngine", "https://api.cerebras.ai", "/v1"),
 }
 
 for _key, (_cls_name, _default_host, _api_prefix) in _ENGINES.items():
@@ -30,6 +34,11 @@ for _key, (_cls_name, _default_host, _api_prefix) in _ENGINES.items():
     )
     EngineRegistry.register(_key)(_cls)
     globals()[_cls_name] = _cls
+
+# Groq/Cerebras are remote services: mark them cloud so discovery fallback
+# never treats them as same-boundary substitutes for a local engine.
+GroqEngine.is_cloud = True  # type: ignore[attr-defined]
+CerebrasEngine.is_cloud = True  # type: ignore[attr-defined]
 
 
 def normalize_openai_base_url(url: str) -> str:

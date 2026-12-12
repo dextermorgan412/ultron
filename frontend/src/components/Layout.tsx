@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Outlet, useNavigate } from 'react-router';
+import { NavLink, Outlet, useNavigate } from 'react-router';
+import { Bot, MessageSquare, Mic, Radar, Settings } from 'lucide-react';
 import { ApprovalBell } from './ApprovalBell';
 import { Sidebar } from './Sidebar/Sidebar';
 import { SystemPulse } from './SystemPulse';
@@ -23,6 +24,14 @@ export function Layout() {
   }, []);
 
   const navigate = useNavigate();
+
+  const mobileTabs = [
+    { to: '/', label: 'Chat', icon: MessageSquare },
+    { to: '/ultron', label: 'Voice', icon: Mic },
+    { to: '/centres', label: 'Centres', icon: Radar },
+    { to: '/agents', label: 'Agents', icon: Bot },
+    { to: '/settings', label: 'Settings', icon: Settings },
+  ];
 
   return (
     <div className="flex flex-col h-full w-full overflow-hidden relative" style={{ paddingTop: '3px' }}>
@@ -64,11 +73,35 @@ export function Layout() {
           />
         )}
         <main className="flex-1 flex flex-col min-w-0 h-full relative overflow-hidden" style={{ background: 'transparent' }}>
-          <div className="flex-1 flex flex-col min-w-0 min-h-0 relative z-[2]">
+          <div className="flex-1 flex flex-col min-w-0 min-h-0 relative z-[2] pb-16 md:pb-0">
             <Outlet />
           </div>
         </main>
       </div>
+
+      {/* Mobile bottom tab bar */}
+      <nav
+        aria-label="Mobile"
+        className="fixed bottom-0 inset-x-0 z-40 md:hidden border-t border-white/10 bg-black/80 backdrop-blur"
+      >
+        <div className="grid grid-cols-5">
+          {mobileTabs.map((tab) => (
+            <NavLink
+              key={tab.to}
+              to={tab.to}
+              end={tab.to === '/'}
+              className={({ isActive }) =>
+                `flex flex-col items-center gap-0.5 px-1 py-2 text-[10px] ${
+                  isActive ? 'text-cyan-300' : 'text-slate-400'
+                }`
+              }
+            >
+              <tab.icon size={20} />
+              {tab.label}
+            </NavLink>
+          ))}
+        </div>
+      </nav>
     </div>
   );
 }

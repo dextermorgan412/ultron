@@ -618,6 +618,12 @@ class IntelligenceConfig:
     quantization: str = "none"  # none, fp8, int8, int4, gguf_q4, gguf_q8
     preferred_engine: str = ""  # Override engine for this model (e.g., "vllm")
     provider: str = ""  # local, openai, anthropic, google
+    # Hybrid intelligence routing (see ultron.hybrid.modes). Env overrides:
+    # ULTRON_LOCAL_ONLY=1 / ULTRON_CLOUD_ONLY=1 force the boundary.
+    routing_mode: str = "hybrid"  # hybrid | local | cloud
+    local_only: bool = False  # Private mode: never call a cloud provider.
+    cloud_only: bool = False  # Never fall back to a local model.
+    default_mode: str = ""  # fast|reasoning|research|coding|private|autonomous
     # Generation defaults (overridable per-call)
     temperature: float = 0.7
     max_tokens: int = 1024
