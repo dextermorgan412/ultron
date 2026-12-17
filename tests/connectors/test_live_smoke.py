@@ -6,6 +6,7 @@ Exercises: ObsidianConnector → SyncEngine → KnowledgeStore → knowledge_sea
 
 from __future__ import annotations
 
+import contextlib
 import tempfile
 from pathlib import Path
 
@@ -26,15 +27,19 @@ def test_live_obsidian_full_pipeline() -> None:
     """Smoke test: index real .md files, then search them."""
     assert DOCS_DIR.is_dir(), f"Docs dir not found: {DOCS_DIR}"
 
-    with tempfile.TemporaryDirectory() as tmp:
+    # ExitStack closes the SQLite stores before the temp dir is removed; on
+    # Windows an open database handle blocks directory cleanup.
+    with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
         tmp_path = Path(tmp)
 
         # 1. Set up the full pipeline
-        store = KnowledgeStore(db_path=str(tmp_path / "live.db"))
+        store = stack.enter_context(KnowledgeStore(db_path=str(tmp_path / "live.db")))
         pipeline = IngestionPipeline(store=store, max_tokens=256)
-        engine = SyncEngine(
-            pipeline=pipeline,
-            state_db=str(tmp_path / "state.db"),
+        engine = stack.enter_context(
+            SyncEngine(
+                pipeline=pipeline,
+                state_db=str(tmp_path / "state.db"),
+            )
         )
         connector = ObsidianConnector(vault_path=str(DOCS_DIR))
 

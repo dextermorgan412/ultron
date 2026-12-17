@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from importlib import import_module
 
 from ultron.agents._stubs import (
     AgentContext,
@@ -105,5 +106,38 @@ try:
         AgentRegistry.register_value("react", AgentRegistry.get("native_react"))
 except Exception as exc:
     logger.debug("Registry alias 'react' creation skipped: %s", exc)
+
+
+def register_builtin_agents() -> None:
+    """(Re)register the built-in agents.
+
+    Registration happens as an import side effect, once per process. Tests and
+    hot-reload paths that clear ``AgentRegistry`` call this to restore the
+    basics; it is idempotent and leaves unknown/optional agents untouched.
+    """
+    from ultron.core.registry import AgentRegistry
+
+    for key, module_name, class_name in (
+        ("simple", "ultron.agents.simple", "SimpleAgent"),
+        ("ultron", "ultron.agents.ultron", "UltronAgent"),
+        ("orchestrator", "ultron.agents.orchestrator", "OrchestratorAgent"),
+        ("native_react", "ultron.agents.native_react", "NativeReActAgent"),
+        (
+            "native_openhands",
+            "ultron.agents.native_openhands",
+            "NativeOpenHandsAgent",
+        ),
+    ):
+        if AgentRegistry.contains(key):
+            continue
+        try:
+            module = import_module(module_name)
+            AgentRegistry.register_value(key, getattr(module, class_name))
+        except (ImportError, AttributeError, OSError) as exc:
+            logger.debug("Agent %r unavailable: %s", key, exc)
+
+    if AgentRegistry.contains("native_react") and not AgentRegistry.contains("react"):
+        AgentRegistry.register_value("react", AgentRegistry.get("native_react"))
+
 
 __all__ = ["AgentContext", "AgentResult", "BaseAgent", "ToolUsingAgent"]

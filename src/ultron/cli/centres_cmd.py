@@ -150,4 +150,25 @@ def remember_cmd(text: str, scope: str, project: str | None) -> None:
     _echo({"id": UnifiedMemory().remember(text, scope=scope, project=project)})
 
 
+@centres.command("backup")
+@click.option(
+    "--to", "destination", default=None, help="destination folder or .zip path"
+)
+def backup_cmd(destination: str | None) -> None:
+    """Back up databases and config (API keys are excluded)."""
+    from ultron.hybrid.backup import create_backup
+
+    _echo(create_backup(destination))
+
+
+@centres.command("restore")
+@click.argument("source", type=click.Path(exists=True, dir_okay=False))
+@click.option("--overwrite", is_flag=True, help="replace existing files")
+def restore_cmd(source: str, overwrite: bool) -> None:
+    """Restore a backup zip (stop ULTRON before restoring)."""
+    from ultron.hybrid.backup import restore_backup
+
+    _echo(restore_backup(source, overwrite=overwrite))
+
+
 __all__ = ["centres"]

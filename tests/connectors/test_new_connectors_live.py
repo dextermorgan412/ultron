@@ -18,6 +18,8 @@ class TestOuraLive:
         from ultron.connectors.oura import OuraConnector
 
         conn = OuraConnector()  # Uses default token path
+        if not conn.is_connected():
+            pytest.skip("Oura is not connected (no local token)")
         docs = list(conn.sync(since=datetime.now() - timedelta(days=1)))
         assert len(docs) > 0
         assert all(isinstance(d, Document) for d in docs)
@@ -30,6 +32,8 @@ class TestStravaLive:
         from ultron.connectors.strava import StravaConnector
 
         conn = StravaConnector()
+        if not conn.is_connected():
+            pytest.skip("Strava is not connected (no local token)")
         docs = list(conn.sync(since=datetime.now() - timedelta(days=7)))
         assert all(isinstance(d, Document) for d in docs)
         assert all(d.source == "strava" for d in docs)
@@ -41,6 +45,8 @@ class TestSpotifyLive:
         from ultron.connectors.spotify import SpotifyConnector
 
         conn = SpotifyConnector()
+        if not conn.is_connected():
+            pytest.skip("Spotify is not connected (no local token)")
         docs = list(conn.sync(since=datetime.now() - timedelta(days=1)))
         assert all(isinstance(d, Document) for d in docs)
         assert all(d.source == "spotify" for d in docs)
@@ -52,6 +58,8 @@ class TestGoogleTasksLive:
         from ultron.connectors.google_tasks import GoogleTasksConnector
 
         conn = GoogleTasksConnector()
+        if not conn.is_connected():
+            pytest.skip("Google Tasks is not connected (no local token)")
         docs = list(conn.sync(since=datetime.now() - timedelta(days=7)))
         assert all(isinstance(d, Document) for d in docs)
         assert all(d.source == "google_tasks" for d in docs)

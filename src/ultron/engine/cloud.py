@@ -998,6 +998,15 @@ class CloudEngine(InferenceEngine):
             temperature=temperature,
             max_output_tokens=max_tokens,
         )
+        # Gemini 3 Flash reasons by default. With a small max_tokens the whole
+        # budget can be spent on hidden thoughts, producing an empty candidate
+        # (and previously a 500 from None parts). Disable thinking for flash
+        # models so short chat replies are fast and visible.
+        if "flash" in model.lower() and "pro" not in model.lower():
+            try:
+                config.thinking_config = genai_types.ThinkingConfig(thinking_budget=0)
+            except Exception:
+                pass
         if system_text:
             config.system_instruction = system_text
 
@@ -1025,12 +1034,17 @@ class CloudEngine(InferenceEngine):
         )
         elapsed = time.monotonic() - t0
 
-        # Extract text and function_call parts from response
+        # Extract text and function_call parts from response. Some Gemini
+        # responses (notably safety-truncated or thought-only candidates) carry
+        # ``content.parts = None``; iterating that used to raise TypeError and
+        # surface as HTTP 500. Treat it as an empty candidate instead.
         text_parts: list[str] = []
         tool_calls: list[Dict[str, Any]] = []
         candidates = getattr(resp, "candidates", None)
         if candidates:
-            parts = getattr(candidates[0].content, "parts", [])
+            first = candidates[0]
+            content_obj = getattr(first, "content", None)
+            parts = getattr(content_obj, "parts", None) or []
             for part in parts:
                 if hasattr(part, "function_call") and part.function_call:
                     fc = part.function_call
@@ -1058,7 +1072,7 @@ class CloudEngine(InferenceEngine):
             except (ValueError, AttributeError):
                 content = ""
 
-        um = resp.usage_metadata
+        um = getattr(resp, "usage_metadata", None)
         prompt_tokens = getattr(um, "prompt_token_count", 0) if um else 0
         completion_tokens = getattr(um, "candidates_token_count", 0) if um else 0
 

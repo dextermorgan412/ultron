@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import smtplib
+import time
 from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import EmailMessage
@@ -372,6 +373,239 @@ def persona(text: str) -> str:
     return OmniRouteEngine._persona(text)
 
 
+def _local_only() -> bool:
+    """True when the user asked for private, on-device-only operation."""
+    if (os.environ.get("ULTRON_LOCAL_ONLY") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        return True
+    try:
+        from ultron.core.config import load_config
+
+        return bool(load_config().intelligence.local_only)
+    except Exception:
+        return False
+
+
+def _direct_targets(text: str | None = None) -> list[dict[str, str]]:
+    """OpenAI-compatible cloud endpoints, ordered by the hybrid router.
+
+    Every provider here is a normal HTTPS endpoint so the chat pipeline keeps
+    working when the local OmniRoute gateway has no upstream keys. The hybrid
+    router only decides *order*; a provider without a key is never included.
+    """
+    if _local_only():
+        return []
+    targets: dict[str, dict[str, str]] = {}
+
+    groq = (os.environ.get("GROQ_API_KEY") or "").strip()
+    if groq:
+        targets["groq"] = {
+            "name": "Groq",
+            "url": "https://api.groq.com/openai/v1/chat/completions",
+            "key": groq,
+            "model": os.environ.get("ULTRON_GROQ_MODEL", "openai/gpt-oss-20b"),
+            # gpt-oss reasoners can spend ~20 s thinking before the first
+            # spoken word. "low" keeps voice replies quick; raise it with
+            # ULTRON_GROQ_REASONING_EFFORT=medium/high for deeper answers.
+            "reasoning_effort": os.environ.get("ULTRON_GROQ_REASONING_EFFORT", "low"),
+        }
+    gemini = (
+        os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+    ).strip()
+    if gemini:
+        targets["gemini"] = {
+            "name": "Gemini",
+            "url": (
+                "https://generativelanguage.googleapis.com/v1beta/openai/"
+                "chat/completions"
+            ),
+            "key": gemini,
+            "model": os.environ.get("ULTRON_GEMINI_MODEL", "gemini-3.8-flash"),
+        }
+    cerebras = (os.environ.get("CEREBRAS_API_KEY") or "").strip()
+    if cerebras:
+        targets["cerebras"] = {
+            "name": "Cerebras",
+            "url": "https://api.cerebras.ai/v1/chat/completions",
+            "key": cerebras,
+            "model": os.environ.get("ULTRON_CEREBRAS_MODEL", "llama-3.3-70b"),
+        }
+    openrouter = (os.environ.get("OPENROUTER_API_KEY") or "").strip()
+    if openrouter:
+        targets["openrouter"] = {
+            "name": "OpenRouter",
+            "url": "https://openrouter.ai/api/v1/chat/completions",
+            "key": openrouter,
+            "model": os.environ.get("ULTRON_OPENROUTER_MODEL", "openrouter/auto"),
+        }
+    nvidia = (os.environ.get("NVIDIA_API_KEY") or "").strip()
+    if nvidia:
+        targets["nvidia"] = {
+            "name": "NVIDIA",
+            "url": "https://integrate.api.nvidia.com/v1/chat/completions",
+            "key": nvidia,
+            "model": os.environ.get(
+                "ULTRON_NVIDIA_MODEL", "nvidia/llama-3.3-nemotron-super-49b-v1"
+            ),
+        }
+    if not targets:
+        return []
+
+    order: list[str] = []
+    if text:
+        try:
+            from ultron.hybrid.router import HybridRouter
+
+            plan = HybridRouter().plan(text)
+            order = [
+                str(candidate.get("provider"))
+                for candidate in plan.get("candidates", [])
+            ]
+        except Exception:
+            order = []
+    ranked = [targets[pid] for pid in order if pid in targets]
+    ranked += [target for pid, target in targets.items() if pid not in order]
+    return ranked
+
+
+def _last_user_text(messages: list[dict[str, Any]]) -> str:
+    for message in reversed(messages):
+        if message.get("role") == "user" and isinstance(message.get("content"), str):
+            return message["content"]
+    return ""
+
+
+# When OmniRoute is down (no upstream keys, gateway restarting) every chat turn
+# used to pay its failed round-trip before trying the direct providers. Remember
+# the failure briefly so the next turns stream straight from Groq/Gemini.
+_OMNI_DOWN_UNTIL = 0.0
+_OMNI_COOLDOWN_SECONDS = 60.0
+
+
+def _omniroute_ready() -> bool:
+    return time.monotonic() >= _OMNI_DOWN_UNTIL
+
+
+def _omniroute_failed() -> None:
+    global _OMNI_DOWN_UNTIL
+    _OMNI_DOWN_UNTIL = time.monotonic() + _OMNI_COOLDOWN_SECONDS
+
+
+def _direct_body(messages: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {"messages": messages, "max_tokens": 700, **extra}
+    tools = _tools()
+    if tools:
+        body["tools"] = tools
+    return body
+
+
+def _target_payload(body: dict[str, Any], target: dict[str, str]) -> dict[str, Any]:
+    """Attach the target model and any provider-specific knobs."""
+    payload = {**body, "model": target["model"]}
+    effort = target.get("reasoning_effort")
+    if effort:
+        payload["reasoning_effort"] = effort
+    return payload
+
+
+def _iter_sse_message(response: httpx.Response):
+    """Yield text deltas from an OpenAI-compatible SSE stream; return the message."""
+    content, calls = "", {}
+    for line in response.iter_lines():
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        try:
+            payload = json.loads(data)
+        except json.JSONDecodeError:
+            continue
+        choice = (payload.get("choices") or [{}])[0]
+        delta = choice.get("delta") or choice.get("message") or {}
+        if delta.get("content"):
+            content += delta["content"]
+            yield delta["content"]
+        for tc in delta.get("tool_calls") or []:
+            slot = calls.setdefault(
+                tc.get("index", len(calls)),
+                {
+                    "id": "",
+                    "type": "function",
+                    "function": {"name": "", "arguments": ""},
+                },
+            )
+            fn = tc.get("function") or {}
+            slot["id"] = tc.get("id") or slot["id"]
+            slot["function"]["name"] = slot["function"]["name"] or fn.get("name") or ""
+            slot["function"]["arguments"] += fn.get("arguments") or ""
+    return {
+        "role": "assistant",
+        "content": content,
+        "tool_calls": [calls[k] for k in sorted(calls)] or None,
+    }
+
+
+def _direct_stream(messages: list[dict[str, Any]]):
+    """Streamed completion through the first working direct provider.
+
+    Yields text deltas and returns the accumulated assistant message, matching
+    ``_chat_stream``'s contract. Providers are OpenAI-compatible, so one SSE
+    parser covers all of them.
+    """
+    body = _direct_body(messages, stream=True)
+    errors: list[str] = []
+    for target in _direct_targets(_last_user_text(messages)):
+        sent = False
+        try:
+            with httpx.stream(
+                "POST",
+                target["url"],
+                json=_target_payload(body, target),
+                headers={"Authorization": f"Bearer {target['key']}"},
+                timeout=90,
+            ) as r:
+                r.raise_for_status()
+                gen = _iter_sse_message(r)
+                while True:
+                    try:
+                        delta = next(gen)
+                    except StopIteration as stop:
+                        return stop.value or {}
+                    sent = True
+                    yield delta
+        except Exception as exc:
+            if sent:
+                raise
+            errors.append(f"{target['name']}: {exc}")
+            logger.warning("Direct stream %s failed: %s", target["name"], exc)
+    raise RuntimeError("; ".join(errors) or "no direct cloud provider configured")
+
+
+def _direct_complete(messages: list[dict[str, Any]]) -> dict[str, Any]:
+    """Non-streamed completion through the first working direct provider."""
+    body = _direct_body(messages)
+    errors: list[str] = []
+    for target in _direct_targets(_last_user_text(messages)):
+        try:
+            r = httpx.post(
+                target["url"],
+                json=_target_payload(body, target),
+                headers={"Authorization": f"Bearer {target['key']}"},
+                timeout=90,
+            )
+            r.raise_for_status()
+            return r.json()["choices"][0]["message"]
+        except Exception as exc:  # try the next provider
+            errors.append(f"{target['name']}: {exc}")
+            logger.warning("Direct cloud brain %s failed: %s", target["name"], exc)
+    raise RuntimeError("; ".join(errors) or "no direct cloud provider configured")
+
+
 def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
     r = httpx.post(
         f"{LOCAL_URL}/v1/chat/completions",
@@ -386,8 +620,28 @@ def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
     return r.json()["choices"][0]["message"]
 
 
+def _note_omniroute_failure(exc: Exception) -> None:
+    """Cool the gateway down only for real outages, not client errors."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status is not None and 400 <= status < 500:
+        return
+    _omniroute_failed()
+
+
 def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
-    """One non-streamed completion: cloud combo first, local model as backup."""
+    """One non-streamed completion: direct providers, then OmniRoute, then local.
+
+    Direct HTTPS providers come first because a configured key answers in about
+    a second, while the local OmniRoute gateway may spend ten seconds loading a
+    local model. ``ULTRON_LOCAL_ONLY`` skips both cloud paths entirely.
+    """
+    if not _local_only() and _direct_targets(_last_user_text(messages)):
+        try:
+            return _direct_complete(messages)
+        except Exception as direct_exc:
+            logger.warning(
+                "Direct cloud brain failed (%s); trying OmniRoute", direct_exc
+            )
     body: dict[str, Any] = {
         "model": CLOUD_MODEL,
         "messages": messages,
@@ -396,20 +650,46 @@ def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
     }
     if tools:
         body["tools"] = _tools()
-    try:
-        r = httpx.post(f"{OMNIROUTE}/v1/chat/completions", json=body, timeout=60)
-        r.raise_for_status()
-        return r.json()["choices"][0]["message"]
-    except Exception as exc:
-        logger.warning(
-            "Cloud brain failed (%s); using local %s without tools", exc, LOCAL_MODEL
-        )
-        return _local(messages)
+    if not _local_only() and _omniroute_ready():
+        try:
+            r = httpx.post(f"{OMNIROUTE}/v1/chat/completions", json=body, timeout=60)
+            r.raise_for_status()
+            return r.json()["choices"][0]["message"]
+        except Exception as exc:
+            _note_omniroute_failure(exc)
+            logger.warning("Cloud brain failed (%s); using local %s", exc, LOCAL_MODEL)
+    return _local(messages)
 
 
 def _chat_stream(messages: list[dict[str, Any]]):  # -> Generator[str, None, dict]
     """Streamed completion with tools: yields text deltas, returns the full
-    message (content + tool_calls). Local model if the cloud fails first."""
+    message (content + tool_calls).
+
+    Order is direct providers -> OmniRoute -> local model. The direct providers
+    stream token-by-token, so the first words reach the UI in about a second;
+    the local model remains the last resort and the only path in local-only
+    mode.
+    """
+    content = ""
+    if not _local_only() and _direct_targets(_last_user_text(messages)):
+        try:
+            gen = _direct_stream(messages)
+            while True:
+                try:
+                    delta = next(gen)
+                except StopIteration as stop:
+                    return stop.value or {}
+                content += delta
+                yield delta
+        except Exception as direct_exc:
+            if content:
+                # Part of the answer already reached the user; keep it rather
+                # than appending a second, unrelated answer from another model.
+                logger.warning("Direct stream broke mid-answer: %s", direct_exc)
+                return {"role": "assistant", "content": content, "tool_calls": None}
+            logger.warning(
+                "Direct cloud stream failed (%s); trying OmniRoute", direct_exc
+            )
     body = {
         "model": CLOUD_MODEL,
         "messages": messages,
@@ -418,55 +698,31 @@ def _chat_stream(messages: list[dict[str, Any]]):  # -> Generator[str, None, dic
         "stream": True,
         "tools": _tools(),
     }
-    content, calls = "", {}
-    try:
-        with httpx.stream(
-            "POST", f"{OMNIROUTE}/v1/chat/completions", json=body, timeout=60
-        ) as r:
-            r.raise_for_status()
-            for line in r.iter_lines():
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                choice = (json.loads(data).get("choices") or [{}])[0]
-                delta = choice.get("delta") or choice.get("message") or {}
-                if delta.get("content"):
-                    content += delta["content"]
-                    yield delta["content"]
-                for tc in delta.get("tool_calls") or []:
-                    slot = calls.setdefault(
-                        tc.get("index", len(calls)),
-                        {
-                            "id": "",
-                            "type": "function",
-                            "function": {"name": "", "arguments": ""},
-                        },
-                    )
-                    fn = tc.get("function") or {}
-                    slot["id"] = tc.get("id") or slot["id"]
-                    slot["function"]["name"] = (
-                        slot["function"]["name"] or fn.get("name") or ""
-                    )
-                    slot["function"]["arguments"] += fn.get("arguments") or ""
-    except Exception as exc:
-        if content or calls:
-            raise
-        logger.warning(
-            "Cloud brain stream failed (%s); using local %s without tools",
-            exc,
-            LOCAL_MODEL,
-        )
-        msg = _local(messages)
-        if msg.get("content"):
-            yield msg["content"]
-        return msg
-    return {
-        "role": "assistant",
-        "content": content,
-        "tool_calls": [calls[k] for k in sorted(calls)] or None,
-    }
+    if not _local_only() and _omniroute_ready():
+        try:
+            with httpx.stream(
+                "POST", f"{OMNIROUTE}/v1/chat/completions", json=body, timeout=60
+            ) as r:
+                r.raise_for_status()
+                gen = _iter_sse_message(r)
+                while True:
+                    try:
+                        delta = next(gen)
+                    except StopIteration as stop:
+                        return stop.value or {}
+                    content += delta
+                    yield delta
+        except Exception as exc:
+            if content:
+                raise
+            _note_omniroute_failure(exc)
+            logger.warning(
+                "Cloud brain stream failed (%s); using local %s", exc, LOCAL_MODEL
+            )
+    msg = _local(messages)
+    if msg.get("content"):
+        yield msg["content"]
+    return msg
 
 
 def _run_tool(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:
@@ -867,9 +1123,20 @@ def reply_stream(conv: str, messages: list[dict[str, Any]]):
         if facts
         else ""
     )
+    try:
+        from ultron.integration import retrieve_context
+
+        auto = retrieve_context(last)
+    except Exception:
+        auto = ""
+    if auto:
+        memory += "\n" + redact(auto)
     guard = {
         "role": "system",
-        "content": f"{_GUARD}{memory} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}.",
+        "content": (
+            f"{_GUARD}{memory} Current local time: "
+            f"{datetime.now():%A %d %B %Y, %I:%M %p}."
+        ),
     }
     convo = [guard, *messages]
     try:

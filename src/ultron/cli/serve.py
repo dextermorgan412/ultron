@@ -294,6 +294,12 @@ def serve(
         or os.environ.get("GEMINI_API_KEY")
         or os.environ.get("GOOGLE_API_KEY")
         or os.environ.get("OPENROUTER_API_KEY")
+        or os.environ.get("GROQ_API_KEY")
+        or os.environ.get("CEREBRAS_API_KEY")
+        or os.environ.get("NVIDIA_API_KEY")
+        or os.environ.get("DEEPSEEK_API_KEY")
+        or os.environ.get("MINIMAX_API_KEY")
+        or os.environ.get("ATLASCLOUD_API_KEY")
     )
     if _has_cloud and engine_name != "cloud":
         try:
@@ -341,6 +347,17 @@ def serve(
     for discovered_name, discovered_engine in all_engines:
         if discovered_name != engine_name:
             multi_entries.append((discovered_name, discovered_engine))
+    # Keep OmniRoute in the routing table even when its gateway is down.
+    # ``OmniRouteEngine`` advertises the ``ultron-free`` combo and falls back to
+    # local Ollama itself, so the free-brain model must not disappear just
+    # because the gateway failed its startup health probe.
+    if not any(name == "omniroute" for name, _ in multi_entries):
+        try:
+            from ultron.engine.openai_compat_engines import OmniRouteEngine
+
+            multi_entries.append(("omniroute", OmniRouteEngine()))
+        except Exception as exc:
+            logger.debug("OmniRoute engine init failed: %s", exc)
     if cloud_engine is not None:
         multi_entries.append(("cloud", cloud_engine))
 

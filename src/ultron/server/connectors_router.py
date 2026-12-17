@@ -40,6 +40,27 @@ def _knowledge_sources(connector_id: str, connector: Any = None) -> tuple[str, .
     return tuple(explicit) if explicit else (connector_id,)
 
 
+def _disabled_connector_ids() -> set[str]:
+    """Connector ids toggled off in the Centres plugin centre."""
+    try:
+        import json
+
+        from ultron.core.paths import get_config_dir
+
+        path = get_config_dir() / "plugins.json"
+        if not path.exists():
+            return set()
+        state = json.loads(path.read_text(encoding="utf-8"))
+        plugins = state.get("plugins") or {}
+        return {
+            key.split(":", 1)[1]
+            for key, value in plugins.items()
+            if key.startswith("connector:") and value is False
+        }
+    except Exception:
+        return set()
+
+
 def _ensure_connectors_registered() -> None:
     """Ensure ConnectorRegistry is populated.
 
@@ -136,6 +157,14 @@ def create_connectors_router():
 
     def _get_or_create(connector_id: str) -> Any:
         """Return a cached connector instance, creating it if needed."""
+        if connector_id in _disabled_connector_ids():
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"Connector '{connector_id}' is disabled in Centres. "
+                    "Enable it under Plugins before connecting or syncing."
+                ),
+            )
         if connector_id not in _instances:
             cls = ConnectorRegistry.get(connector_id)
             _instances[connector_id] = cls()
@@ -433,8 +462,11 @@ def create_connectors_router():
     async def list_connectors():
         """List all registered connectors with their connection status."""
         _ensure_connectors_registered()
+        disabled = _disabled_connector_ids()
         results = []
         for key in sorted(ConnectorRegistry.keys()):
+            if key in disabled:
+                continue
             try:
                 instance = _get_or_create(key)
                 results.append(_connector_summary(key, instance))

@@ -6,12 +6,20 @@ Mark: live
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import pytest
 
 from ultron.core.events import EventBus, EventType
 from ultron.skills.manager import SkillManager
 from ultron.skills.tool_adapter import SkillTool
 from ultron.system import SystemBuilder
+
+# Starter skills shipped in the repo; keeps this suite independent of whatever
+# happens to be installed in the user's home directory.
+SKILLS_DIR = Path(__file__).resolve().parents[2] / "skills"
+TEST_MODEL = os.environ.get("ULTRON_TEST_MODEL", "qwen3.5:2b")
 
 
 @pytest.mark.live
@@ -20,7 +28,7 @@ class TestSkillSystemIntegration:
 
     def test_system_builder_discovers_skills(self):
         """SystemBuilder.build() discovers installed skills and adds them to tools."""
-        system = SystemBuilder().engine("ollama").model("qwen3.5:4b").build()
+        system = SystemBuilder().engine("ollama").model(TEST_MODEL).build()
         try:
             assert system.skill_manager is not None, "SkillManager should be created"
             skill_names = system.skill_manager.skill_names()
@@ -42,9 +50,8 @@ class TestSkillSystemIntegration:
         """The skill catalog XML should be generated correctly."""
         bus = EventBus()
         mgr = SkillManager(bus=bus)
-        from pathlib import Path
 
-        mgr.discover(paths=[Path("~/.openjarvis/skills/").expanduser()])
+        mgr.discover(paths=[SKILLS_DIR])
 
         catalog = mgr.get_catalog_xml()
         assert "<available_skills>" in catalog
@@ -57,9 +64,8 @@ class TestSkillSystemIntegration:
         """Invoking a skill tool returns meaningful content."""
         bus = EventBus(record_history=True)
         mgr = SkillManager(bus=bus)
-        from pathlib import Path
 
-        mgr.discover(paths=[Path("~/.openjarvis/skills/").expanduser()])
+        mgr.discover(paths=[SKILLS_DIR])
 
         # Test instruction-only skill
         tools = mgr.get_skill_tools()
@@ -86,7 +92,7 @@ class TestSkillSystemIntegration:
         system = (
             SystemBuilder()
             .engine("ollama")
-            .model("qwen3.5:4b")
+            .model(TEST_MODEL)
             .tools(
                 [
                     "think",

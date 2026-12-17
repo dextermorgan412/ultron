@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import AsyncIterator, Sequence
 from typing import Any, Dict, List
 
@@ -93,6 +94,33 @@ class MultiEngine(InferenceEngine):
             f"Check that the expected backend (e.g. vLLM server) is reachable."
         )
 
+    def _local_fallback(
+        self, failed: InferenceEngine
+    ) -> tuple[str, InferenceEngine, str] | None:
+        """Pick an on-device fallback for a failed cloud engine.
+
+        Cloud failures (expired keys, 429s, provider outages) should degrade to
+        Ollama instead of surfacing a 500. Local-engine failures deliberately
+        never promote to cloud: that would break the local-only privacy
+        boundary. OmniRoute is used only as a second local fallback because its
+        own implementation already refuses to leave the machine.
+        """
+        if not getattr(failed, "is_cloud", False) and failed.engine_id not in {
+            "cloud",
+            "groq",
+            "cerebras",
+            "nim",
+        }:
+            return None
+        local_model = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b").strip()
+        if not local_model:
+            return None
+        for wanted in ("ollama", "omniroute"):
+            for key, engine in self._engines:
+                if key == wanted and engine is not failed:
+                    return key, engine, local_model
+        return None
+
     def generate(
         self,
         messages: Sequence[Message],
@@ -102,13 +130,35 @@ class MultiEngine(InferenceEngine):
         max_tokens: int = 1024,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        return self._engine_for(model).generate(
-            messages,
-            model=model,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            **kwargs,
-        )
+        engine = self._engine_for(model)
+        try:
+            return engine.generate(
+                messages,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                **kwargs,
+            )
+        except Exception as exc:
+            fallback = self._local_fallback(engine)
+            if fallback is None:
+                raise
+            key, local, local_model = fallback
+            logger.warning(
+                "Engine %s failed for %r (%s); falling back to %s/%s",
+                engine.engine_id,
+                model,
+                exc,
+                key,
+                local_model,
+            )
+            return local.generate(
+                messages,
+                model=local_model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                **kwargs,
+            )
 
     async def stream(
         self,
@@ -119,9 +169,35 @@ class MultiEngine(InferenceEngine):
         max_tokens: int = 1024,
         **kwargs: Any,
     ) -> AsyncIterator[str]:
-        async for token in self._engine_for(model).stream(
+        engine = self._engine_for(model)
+        sent = False
+        try:
+            async for token in engine.stream(
+                messages,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                **kwargs,
+            ):
+                sent = True
+                yield token
+            return
+        except Exception as exc:
+            fallback = self._local_fallback(engine)
+            if sent or fallback is None:
+                raise
+            key, local, local_model = fallback
+            logger.warning(
+                "Engine %s failed for %r (%s); falling back to %s/%s",
+                engine.engine_id,
+                model,
+                exc,
+                key,
+                local_model,
+            )
+        async for token in local.stream(
             messages,
-            model=model,
+            model=local_model,
             temperature=temperature,
             max_tokens=max_tokens,
             **kwargs,
@@ -137,7 +213,26 @@ class MultiEngine(InferenceEngine):
     ) -> AsyncIterator["StreamChunk"]:
         """Delegate stream_full() to the engine that owns the model."""
         engine = self._engine_for(model)
-        async for chunk in engine.stream_full(messages, model=model, **kwargs):
+        sent = False
+        try:
+            async for chunk in engine.stream_full(messages, model=model, **kwargs):
+                sent = True
+                yield chunk
+            return
+        except Exception as exc:
+            fallback = self._local_fallback(engine)
+            if sent or fallback is None:
+                raise
+            key, local, local_model = fallback
+            logger.warning(
+                "Engine %s failed for %r (%s); falling back to %s/%s",
+                engine.engine_id,
+                model,
+                exc,
+                key,
+                local_model,
+            )
+        async for chunk in local.stream_full(messages, model=local_model, **kwargs):
             yield chunk
 
     def list_models(self) -> List[str]:

@@ -7,6 +7,14 @@ import stat
 import tempfile
 from pathlib import Path
 
+import pytest
+
+# These tests assert POSIX permission bits. Windows has no equivalent mode
+# semantics via os.chmod, so they only apply on POSIX platforms.
+pytestmark = pytest.mark.skipif(
+    os.name == "nt", reason="POSIX permission bits are not enforced on Windows"
+)
+
 
 class TestSecureMkdir:
     """secure_mkdir should create directories with 0o700."""

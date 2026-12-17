@@ -1079,7 +1079,7 @@ def resolve_mcp_servers(raw: str, config_dir: Path) -> list[dict[str, Any]]:
 
     result = resolve_json_or_file(raw, config_dir)
     if result is None:
-        return []
+        result = []
     if isinstance(result, dict):
         result = [result]
     if not isinstance(result, list):
@@ -1100,6 +1100,35 @@ def resolve_mcp_servers(raw: str, config_dir: Path) -> list[dict[str, Any]]:
         if not isinstance(server, dict):
             raise ValueError(f"MCP server entry {index} must be a JSON object")
         servers.append(server)
+
+    # Merge MCP servers added from the Centres UI (~/.openjarvis/plugins.json)
+    # so every loader sees them, and honour the enable/disable toggles.
+    try:
+        state_path = config_dir / "plugins.json"
+        if state_path.exists():
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            plugin_state = state.get("plugins") or {}
+            disabled = {key for key, value in plugin_state.items() if value is False}
+            servers = [
+                server
+                for server in servers
+                if f"mcp:{server.get('name') or server.get('command') or ''}"
+                not in disabled
+            ]
+            known = {str(server.get("name") or "") for server in servers}
+            for entry in state.get("mcp_servers") or []:
+                if not isinstance(entry, dict):
+                    continue
+                name = str(entry.get("name") or entry.get("command") or "").strip()
+                if not name or name in known:
+                    continue
+                if f"mcp:{name}" in disabled:
+                    continue
+                servers.append({**entry, "name": name})
+                known.add(name)
+    except Exception:
+        # A malformed plugins.json must never stop config-based servers loading.
+        pass
     return servers
 
 

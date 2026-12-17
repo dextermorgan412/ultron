@@ -248,6 +248,38 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
         if m.role == "user" and m.content:
             query_text_for_complexity = m.content
             break
+
+    # Pull relevant local context (unified memory + Knowledge Vault) into the
+    # prompt before dispatch. This is the same retrieval used by the desktop
+    # brain; it makes both API surfaces behave consistently. Failures are
+    # non-fatal — context is a bonus, never a reason to reject a request.
+    if query_text_for_complexity:
+        try:
+            from ultron.integration import retrieve_context
+            from ultron.server.models import ChatMessage
+            from ultron.server.ultron_safety import redact
+
+            auto_context = redact(retrieve_context(query_text_for_complexity))
+            if auto_context:
+                messages = request_body.messages
+                system_index = next(
+                    (i for i, msg in enumerate(messages) if msg.role == "system"),
+                    None,
+                )
+                if system_index is None:
+                    messages.insert(0, ChatMessage(role="system", content=auto_context))
+                else:
+                    messages[
+                        system_index
+                    ].content = (
+                        f"{messages[system_index].content or ''}\n\n{auto_context}"
+                    )
+        except Exception:
+            logging.getLogger("ultron.server").debug(
+                "Local context retrieval failed",
+                exc_info=True,
+            )
+
     if query_text_for_complexity:
         try:
             from ultron.learning.routing.complexity import (

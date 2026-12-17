@@ -61,27 +61,33 @@ def load_mcp_tools_from_config(
     # MCPConfig dataclass; accept duck-typed equivalents for tests.
     enabled = getattr(mcp_cfg, "enabled", False)
     servers_blob = getattr(mcp_cfg, "servers", None)
-    if not enabled or not servers_blob:
-        return [], []
+    # Config-file servers require ``mcp.enabled = true``. Servers added from
+    # the Centres plugin page live in plugins.json and are merged by
+    # ``resolve_mcp_servers`` even when the TOML list is empty.
+    raw_servers = servers_blob if enabled and servers_blob else ""
 
     try:
-        if isinstance(servers_blob, str):
+        if not isinstance(raw_servers, str):
+            server_list = raw_servers
+        else:
             from ultron.core.config import resolve_mcp_servers
             from ultron.core.paths import get_config_dir
 
             server_list = resolve_mcp_servers(
-                servers_blob, config_dir or get_config_dir()
+                raw_servers, config_dir or get_config_dir()
             )
-        else:
-            server_list = servers_blob
     except (OSError, UnicodeError, ValueError, TypeError) as exc:
         logger.warning("Failed to parse MCP servers config: %s", exc)
         return [], []
+    if server_list is None:
+        server_list = []
     if not isinstance(server_list, list):
         logger.warning(
             "MCP servers config is not a list (got %r) — skipping MCP discovery",
             type(server_list).__name__,
         )
+        return [], []
+    if not server_list:
         return [], []
 
     # Imported lazily so that `ultron.mcp.loader` can be imported

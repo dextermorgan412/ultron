@@ -24,8 +24,29 @@ _SAFE_ENV_VARS = frozenset(
         "LC_CTYPE",
         "TMPDIR",
         "TZ",
+        # Windows equivalents. A child ``cmd.exe`` cannot start reliably
+        # without SystemRoot/COMSPEC/PATHEXT, and user tools expect TEMP.
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+        "OS",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMDATA",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
     }
 )
+
+_IS_WINDOWS = os.name == "nt"
 
 
 @dataclass(slots=True)
@@ -61,6 +82,22 @@ def build_safe_env(
 
 def kill_process_tree(pid: int) -> None:
     """Kill a process and all its children (best effort)."""
+    if _IS_WINDOWS:
+        # taskkill /T walks the child tree; os.killpg does not exist here.
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.debug("taskkill failed for process %d: %s", pid, exc)
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (OSError, ProcessLookupError):
+            pass
+        return
     try:
         os.killpg(os.getpgid(pid), signal.SIGTERM)
     except (OSError, ProcessLookupError) as exc:
@@ -93,6 +130,14 @@ def run_sandboxed(
 
     result = SandboxResult()
     try:
+        # POSIX starts a new session so the whole process group can be killed.
+        # Windows cannot pass preexec_fn; CREATE_NEW_PROCESS_GROUP plus
+        # taskkill /T gives the same cleanup.
+        popen_kwargs: dict = (
+            {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+            if _IS_WINDOWS
+            else {"preexec_fn": os.setsid}
+        )
         proc = subprocess.Popen(
             command,
             # This API explicitly runs caller-provided shell commands.
@@ -102,7 +147,7 @@ def run_sandboxed(
             text=True,
             env=env,
             cwd=cwd,
-            preexec_fn=os.setsid,  # New process group
+            **popen_kwargs,
         )
         try:
             stdout, stderr = proc.communicate(timeout=timeout)
@@ -111,7 +156,11 @@ def run_sandboxed(
             result.returncode = proc.returncode
         except subprocess.TimeoutExpired:
             kill_process_tree(proc.pid)
-            proc.wait(timeout=5)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
             result.timed_out = True
             result.killed = True
             result.returncode = -1

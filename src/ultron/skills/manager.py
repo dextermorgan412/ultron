@@ -80,9 +80,13 @@ class SkillManager:
             caller had previously seeded ``self._skills`` directly).
         """
         if paths:
+            disabled = self._disabled_skill_names()
             for directory in paths:
                 manifests = discover_skills(directory)
                 for manifest in manifests:
+                    if manifest.name in disabled:
+                        logger.info("Skill '%s' disabled in Centres", manifest.name)
+                        continue
                     # First-seen wins: do not overwrite an already-registered skill
                     if manifest.name not in self._skills:
                         self._skills[manifest.name] = manifest
@@ -95,6 +99,27 @@ class SkillManager:
         # paths are provided, so callers can apply overlays to skills loaded
         # via other means.
         self._load_overlays()
+
+    @staticmethod
+    def _disabled_skill_names() -> set[str]:
+        """Skill names toggled off in the Centres UI (``skill:<name>``)."""
+        try:
+            import json
+
+            from ultron.core.paths import get_config_dir
+
+            path = get_config_dir() / "plugins.json"
+            if not path.exists():
+                return set()
+            state = json.loads(path.read_text(encoding="utf-8"))
+            plugins = state.get("plugins") or {}
+            return {
+                key.removeprefix("skill:")
+                for key, value in plugins.items()
+                if key.startswith("skill:") and value is False
+            }
+        except Exception:
+            return set()
 
     def _prune_dependency_cycles(self) -> None:
         """Validate the dependency graph, iteratively dropping any skills

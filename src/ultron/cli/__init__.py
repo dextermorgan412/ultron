@@ -126,6 +126,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from ultron.cli.pearl_cmd import pearl
     from ultron.cli.quickstart_cmd import quickstart
     from ultron.cli.registry_cmd import registry
+    from ultron.cli.remote_cmd import remote
     from ultron.cli.scheduler_cmd import scheduler
     from ultron.cli.self_update_cmd import self_update
     from ultron.cli.serve import serve
@@ -173,6 +174,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(connect, "connect")
     cli.add_command(digest, "digest")
     cli.add_command(centres, "centres")
+    cli.add_command(remote, "remote")
 
     # Deep Research setup pulls the ingestion pipeline (embeddings/numpy). Guard
     # it so an import-time dependency failure cannot take down the whole CLI.

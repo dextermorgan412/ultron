@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import subprocess
 import tempfile
 
 from ultron.core import get_python_executable
@@ -13,6 +14,20 @@ from ultron.security.subprocess_sandbox import (
     run_sandboxed,
 )
 
+IS_WINDOWS = os.name == "nt"
+
+
+def _quote(arg: str) -> str:
+    """Shell-quote for whichever shell ``run_sandboxed`` uses."""
+    if IS_WINDOWS:
+        return subprocess.list2cmdline([arg])
+    return shlex.quote(arg)
+
+
+def _python_command(code: str) -> str:
+    return f"{_quote(get_python_executable())} -c {_quote(code)}"
+
+
 # ---------------------------------------------------------------------------
 # build_safe_env tests
 # ---------------------------------------------------------------------------
@@ -21,7 +36,7 @@ from ultron.security.subprocess_sandbox import (
 class TestBuildSafeEnv:
     def test_only_safe_vars_included(self) -> None:
         env = build_safe_env()
-        # All keys should be from the safe set
+        # All keys should be from the safe set (POSIX + Windows basics)
         safe_keys = {
             "PATH",
             "HOME",
@@ -33,6 +48,23 @@ class TestBuildSafeEnv:
             "LC_CTYPE",
             "TMPDIR",
             "TZ",
+            "USERPROFILE",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "SYSTEMROOT",
+            "WINDIR",
+            "COMSPEC",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+            "OS",
+            "PROGRAMFILES",
+            "PROGRAMFILES(X86)",
+            "PROGRAMDATA",
+            "NUMBER_OF_PROCESSORS",
+            "PROCESSOR_ARCHITECTURE",
         }
         for key in env:
             assert key in safe_keys
@@ -73,24 +105,26 @@ class TestRunSandboxed:
         assert not result.killed
 
     def test_timeout_kills_process(self) -> None:
-        result = run_sandboxed("sleep 60", timeout=1.0)
+        result = run_sandboxed(
+            _python_command("import time; time.sleep(60)"), timeout=1.0
+        )
         assert result.timed_out
         assert result.killed
         assert result.returncode == -1
 
     def test_working_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
-            result = run_sandboxed("pwd", working_dir=tmpdir, timeout=10.0)
+            result = run_sandboxed(
+                "cd" if IS_WINDOWS else "pwd", working_dir=tmpdir, timeout=10.0
+            )
             assert result.returncode == 0
             assert tmpdir in result.stdout.strip()
 
     def test_env_isolation(self) -> None:
         os.environ["TEST_SECRET"] = "super_secret_value"
         try:
-            result = run_sandboxed(
-                'echo "val=$TEST_SECRET"',
-                timeout=10.0,
-            )
+            command = "echo %TEST_SECRET%" if IS_WINDOWS else 'echo "val=$TEST_SECRET"'
+            result = run_sandboxed(command, timeout=10.0)
             assert result.returncode == 0
             assert "super_secret_value" not in result.stdout
         finally:
@@ -99,7 +133,7 @@ class TestRunSandboxed:
     def test_output_truncation(self) -> None:
         # Generate output larger than max_output_bytes
         result = run_sandboxed(
-            f"{shlex.quote(get_python_executable())} -c \"print('A' * 200)\"",
+            _python_command("print('A' * 200)"),
             timeout=10.0,
             max_output_bytes=50,
         )

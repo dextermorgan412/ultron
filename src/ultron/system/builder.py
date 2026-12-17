@@ -387,9 +387,30 @@ class SystemBuilder:
 
         from ultron.engine._discovery import get_engine
 
+        # Library callers (and tests) build systems without going through a CLI
+        # entrypoint, so the built-in engine/model registry may still be empty.
+        # Registering is idempotent and cheap; without it get_engine() reports
+        # "Requested engine 'ollama' is not registered" even when Ollama runs.
+        try:
+            from ultron.intelligence.model_catalog import register_builtin_models
+
+            register_builtin_models()
+        except Exception as exc:  # registry trouble must not block startup
+            logger.debug("Built-in model registration failed: %s", exc)
+
         pref = config.intelligence.preferred_engine
         key = self._engine_key or pref or config.engine.default
         resolved = get_engine(config, key)
+        if resolved is None:
+            # The engine registry can be cleared in-process (test isolation,
+            # hot reload). Restore built-ins once before giving up.
+            try:
+                from ultron.engine import register_builtin_engines
+
+                register_builtin_engines()
+                resolved = get_engine(config, key)
+            except Exception as exc:
+                logger.debug("Built-in engine registration failed: %s", exc)
         if resolved is None:
             raise RuntimeError(
                 "No inference engine available. "

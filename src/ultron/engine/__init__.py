@@ -35,6 +35,49 @@ def _register_optional_engines() -> None:
             logger.debug("Optional engine %r unavailable: %s", optional, exc)
 
 
+def register_builtin_engines() -> None:
+    """(Re)register the built-in engines.
+
+    Registration normally happens as an import side effect, exactly once per
+    process. Tests and long-lived tools that clear the engine registry need a
+    documented way to restore it without a restart; this is that way, and it is
+    idempotent.
+    """
+    from ultron.core.registry import EngineRegistry
+
+    if EngineRegistry.contains("ollama"):
+        return
+
+    for key, module_name, class_name in (
+        ("nim", "ultron.engine.nim", "NIMEngine"),
+        ("ollama", "ultron.engine.ollama", "OllamaEngine"),
+        ("cloud", "ultron.engine.cloud", "CloudEngine"),
+        ("litellm", "ultron.engine.litellm", "LiteLLMEngine"),
+        ("gemma_cpp", "ultron.engine.gemma_cpp", "GemmaCppEngine"),
+        ("afm", "ultron.engine.apple_fm", "AppleFMEngine"),
+        ("omniroute", "ultron.engine.openai_compat_engines", "OmniRouteEngine"),
+    ):
+        try:
+            module = importlib.import_module(module_name)
+            engine_cls = getattr(module, class_name)
+        except (ImportError, AttributeError, OSError) as exc:
+            logger.debug("Engine %r unavailable: %s", key, exc)
+            continue
+        if not EngineRegistry.contains(key):
+            EngineRegistry.register_value(key, engine_cls)
+
+    # vLLM/SGLang/LM Studio/etc. classes are generated from a table.
+    try:
+        compat = importlib.import_module("ultron.engine.openai_compat_engines")
+    except ImportError as exc:
+        logger.debug("OpenAI-compatible engines unavailable: %s", exc)
+        return
+    for key, spec in compat._ENGINES.items():
+        engine_cls = getattr(compat, spec[0], None)
+        if engine_cls is not None and not EngineRegistry.contains(key):
+            EngineRegistry.register_value(key, engine_cls)
+
+
 # Optional engines — only register if their SDK deps are present
 _register_optional_engines()
 
@@ -47,4 +90,5 @@ __all__ = [
     "get_engine",
     "looks_like_context_length_error",
     "messages_to_dicts",
+    "register_builtin_engines",
 ]

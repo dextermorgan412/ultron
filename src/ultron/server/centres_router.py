@@ -267,6 +267,31 @@ def hybrid_providers() -> dict:
     return _hybrid_router().providers()
 
 
+@router.get("/v1/hybrid/backup")
+def hybrid_backup() -> dict:
+    from ultron.hybrid.backup import create_backup
+
+    try:
+        return create_backup()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+class BackupRestoreRequest(BaseModel):
+    path: str
+    overwrite: bool = False
+
+
+@router.post("/v1/hybrid/backup/restore")
+def hybrid_restore(req: BackupRestoreRequest) -> dict:
+    from ultron.hybrid.backup import restore_backup
+
+    try:
+        return restore_backup(req.path, overwrite=req.overwrite)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 # ---------------------------------------------------------------------------
 # Devices & sync
 # ---------------------------------------------------------------------------

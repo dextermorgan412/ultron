@@ -61,6 +61,16 @@ everything it needs (uv, Python environment, interface build, local model), then
 opens ULTRON at <http://127.0.0.1:8000>. Later launches just start the server.
 Closing the window stops ULTRON.
 
+For a proper Windows install — dependencies, Desktop and Start Menu shortcuts,
+and optional sign-in autostart — run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "scripts\Install ULTRON.ps1" -Autostart
+```
+
+Omit `-Autostart` if you prefer to launch it manually. Use `-NoStart` to install
+without launching immediately.
+
 The same helpers are available from a terminal:
 
 ```bash
@@ -68,7 +78,32 @@ uv run ultron centres overview     # providers, credentials, latency stats
 uv run ultron centres plan "text"  # see how a request would be routed
 uv run ultron centres osint example.com
 uv run ultron centres research "topic"
+uv run ultron centres backup --to "C:\Users\me\OneDrive\ULTRON"
+uv run ultron centres restore "C:\Users\me\OneDrive\ULTRON\ultron-backup-....zip"
 ```
+
+### Remote access without exposing a port
+
+ULTRON stays on `127.0.0.1`. If you want to use it from your phone or another
+computer, publish it through your private Tailscale tailnet:
+
+```bash
+uv run ultron remote status    # show tailnet identity + local server health
+uv run ultron remote enable    # HTTPS on your tailnet, device auth included
+uv run ultron remote disable   # back to localhost-only
+```
+
+Only devices signed in to your own Tailscale account can reach it. There is no
+public URL, port forward, or shared password.
+
+### Memory, vault and routing in chat
+
+Normal chat now retrieves relevant **unified memory** and **Knowledge Vault**
+excerpts before answering, and the hybrid router orders the cloud providers used
+as fallback. Connector, skill and MCP toggles in the Centres plugin page take
+effect immediately; MCP servers added from the UI are loaded on the next server
+restart. Backups contain databases and `config.toml` only — never API keys or
+credentials.
 
 ---
 
@@ -105,7 +140,7 @@ Everything listens on `127.0.0.1` only. Nothing is reachable from your network.
 ```bash
 git clone https://github.com/codeWithNitish01/OpenUltron.git
 cd OpenUltron
-uv sync --extra desktop --extra voice --extra browser --group desktop-native
+uv sync --extra desktop --extra ultron-desktop --extra voice --extra browser --extra inference-google --extra pdf --group desktop-native
 cd frontend && npm install && cd ..
 ```
 
@@ -287,7 +322,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Good first contributions: new wake-word 
 
 ## Roadmap
 
-- [ ] One-click Windows installer
+- [x] One-click Windows installer
 - [ ] macOS + Linux desktop orb
 - [ ] Custom wake words from the settings drawer
 - [ ] Ultron logo and artwork (the image assets still carry upstream branding)

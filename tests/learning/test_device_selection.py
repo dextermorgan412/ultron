@@ -6,19 +6,22 @@ from __future__ import annotations
 class TestSelectTorchDevice:
     """Tests for _select_torch_device() logic in orchestrator trainers.
 
-    Since torch is not installed in the test environment, we test the
-    selection logic directly rather than through the function (which
-    returns None when torch is absent).
+    Torch is optional, so the no-torch branch is forced explicitly and the
+    selection preference logic (cuda > mps > cpu) is tested in isolation.
     """
 
-    def test_no_torch_returns_none(self):
-        """Without torch, _select_torch_device returns None."""
-        from ultron.learning.intelligence.orchestrator.sft_trainer import (
-            _select_torch_device,
-        )
+    def test_no_torch_returns_none(self, monkeypatch):
+        """Without torch, _select_torch_device returns None.
 
-        # torch is not installed in test env, so HAS_TORCH is False
-        assert _select_torch_device() is None
+        Torch availability depends on the installed extras, so force the
+        no-torch branch instead of assuming torch is absent.
+        """
+        from ultron.learning.intelligence.orchestrator import sft_trainer
+
+        monkeypatch.setattr(sft_trainer, "HAS_TORCH", False)
+        monkeypatch.setattr(sft_trainer, "torch", None)
+
+        assert sft_trainer._select_torch_device() is None
 
     def test_cuda_preferred(self):
         """CUDA is selected when available (logic test)."""

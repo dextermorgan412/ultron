@@ -134,7 +134,15 @@ class QueryOrchestrator:
         try:
             agent_cls = AgentRegistry.get(agent_name)
         except KeyError:
-            return {"content": f"Unknown agent: {agent_name}", "error": True}
+            # Registries can be cleared in-process (test isolation, hot reload).
+            # Restore the built-ins once before reporting an unknown agent.
+            try:
+                from ultron.agents import register_builtin_agents
+
+                register_builtin_agents()
+                agent_cls = AgentRegistry.get(agent_name)
+            except (KeyError, ImportError):
+                return {"content": f"Unknown agent: {agent_name}", "error": True}
 
         agent_tools = s.tools
         if tool_names:

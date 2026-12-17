@@ -52,6 +52,9 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 log = logging.getLogger("ultron.desktop")
 
+# Held for the lifetime of the process to enforce a single desktop instance.
+_mutex: object = None
+
 _DEFAULTS = {
     "listening": True,
     "private_voice": False,
@@ -1106,8 +1109,18 @@ def main() -> None:
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)  # no line per 4-second poll
     # One copy only (a second one would answer every question twice).
-    ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\UltronDesktop")
-    if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+    # use_last_error + explicit prototypes make the mutex check reliable;
+    # keeping ``_mutex`` alive holds the mutex for the lifetime of the process.
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_bool,
+        ctypes.c_wchar_p,
+    ]
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    global _mutex
+    _mutex = kernel32.CreateMutexW(None, False, "Local\\UltronDesktop")
+    if not _mutex or ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
         if "--open" in sys.argv:  # already running: the shortcut just opens the window
             open_hud()
             time.sleep(3)

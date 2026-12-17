@@ -143,6 +143,10 @@ def test_get_status_missing():
     assert status["TAVILY_API_KEY"] is False
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX mode bits (0600) are not enforced by chmod on Windows",
+)
 def test_file_permissions(cred_path):
     save_credential("web_search", "TAVILY_API_KEY", "tvly-x", path=cred_path)
     mode = oct(cred_path.stat().st_mode & 0o777)
