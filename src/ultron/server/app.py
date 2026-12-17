@@ -493,6 +493,16 @@ def create_app(
     assistant_tools.start()  # reminders + daily morning brief
     include_all_routes(app)
 
+    # Passkey login endpoints (public access gate). Router is optional when
+    # the server extra is unavailable.
+    try:
+        from ultron.server.passkey import router as passkey_router
+
+        if passkey_router is not None:
+            app.include_router(passkey_router)
+    except Exception as exc:
+        logger.debug("Passkey routes init skipped: %s", exc)
+
     # Restore SendBlue channel bindings from database on startup
     _restore_sendblue_bindings(app)
 
@@ -531,6 +541,17 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # Passkey login gate for Tailscale/public access. Added last so it is the
+    # outermost middleware and also guards WebSocket upgrades. Inactive until
+    # a passkey is set; direct loopback requests (desktop app, local HUD) stay
+    # keyless.
+    try:
+        from ultron.server.passkey import PasskeyGateMiddleware
+
+        app.add_middleware(PasskeyGateMiddleware)
+    except Exception as exc:
+        logger.debug("Passkey gate init skipped: %s", exc)
 
     # Mount webhook routes (always — SendBlue may be configured dynamically)
     if webhook_config:

@@ -1289,21 +1289,53 @@ _ALLOWED_ORIGINS = {
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 
 
+def _same_origin(origin: str, request: Request) -> bool:
+    """True when *origin* matches this request's browser-facing origin."""
+    from urllib.parse import urlsplit
+
+    try:
+        parsed = urlsplit(origin)
+    except ValueError:
+        return False
+    host_header = (request.headers.get("host") or "").strip().lower()
+    if not host_header or parsed.netloc.lower() != host_header:
+        return False
+    forwarded = request.headers.get("x-forwarded-proto", "")
+    scheme = forwarded.split(",")[0].strip().lower() or (
+        "https" if host_header.split(":")[0].endswith(".ts.net") else request.url.scheme
+    )
+    return parsed.scheme.lower() == scheme
+
+
 def _check(request: Request, json_body: bool = False) -> None:
     """CSRF + DNS-rebinding guard for every Ultron route.
 
-    A foreign Origin is refused (CSRF). The Host header must be this PC:
-    a DNS-rebinding page would send its own domain as Host, and same-origin
-    GETs carry no Origin, so this is what keeps it from reading the action
-    log, reminders or app usage.
+    A foreign Origin is refused (CSRF). The Host header must be this PC: a
+    DNS-rebinding page would send its own domain as Host, and same-origin GETs
+    carry no Origin, so this is what keeps it from reading the action log,
+    reminders or app usage. The one exception is a passkey-authenticated
+    remote session (Tailscale Serve/Funnel): its Host is the tailnet DNS name
+    and its same-origin UI requests carry that HTTPS origin.
     """
+    host_header = (request.headers.get("host") or "").lower()
+    host = (
+        host_header[: host_header.find("]") + 1]
+        if host_header.startswith("[")
+        else host_header.split(":")[0]
+    )
+    remote_authenticated = False
+    if host not in _LOCAL_HOSTS:
+        from ultron.server.passkey import read_session_cookie, verify_session
+
+        token = read_session_cookie(request.headers.get("cookie", ""))
+        if token and verify_session(token):
+            remote_authenticated = True
+        else:
+            raise HTTPException(status_code=403, detail="Host not allowed")
     origin = request.headers.get("origin")
     if origin is not None and origin not in _ALLOWED_ORIGINS:
-        raise HTTPException(status_code=403, detail="Origin not allowed")
-    host = (request.headers.get("host") or "").lower()
-    host = host[: host.find("]") + 1] if host.startswith("[") else host.split(":")[0]
-    if host not in _LOCAL_HOSTS:
-        raise HTTPException(status_code=403, detail="Host not allowed")
+        if not (remote_authenticated and _same_origin(origin, request)):
+            raise HTTPException(status_code=403, detail="Origin not allowed")
     if json_body and not request.headers.get("content-type", "").lower().startswith(
         "application/json"
     ):

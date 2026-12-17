@@ -82,19 +82,30 @@ uv run ultron centres backup --to "C:\Users\me\OneDrive\ULTRON"
 uv run ultron centres restore "C:\Users\me\OneDrive\ULTRON\ultron-backup-....zip"
 ```
 
-### Remote access without exposing a port
+### Remote access with a passkey (private or from anywhere)
 
-ULTRON stays on `127.0.0.1`. If you want to use it from your phone or another
-computer, publish it through your private Tailscale tailnet:
+ULTRON stays on `127.0.0.1`, and local access on this PC stays keyless. To use
+it from your phone or another computer, set a passkey first:
+
+```bash
+uv run ultron auth set-passkey     # prompted securely; never stored in plain text
+uv run ultron auth passkey-status
+```
+
+Then pick one:
 
 ```bash
 uv run ultron remote status    # show tailnet identity + local server health
-uv run ultron remote enable    # HTTPS on your tailnet, device auth included
-uv run ultron remote disable   # back to localhost-only
+uv run ultron remote enable    # private HTTPS on your own Tailscale tailnet
+uv run ultron remote public    # public HTTPS URL (Tailscale Funnel), passkey required
+uv run ultron remote disable   # back to localhost-only (turns off serve + funnel)
 ```
 
-Only devices signed in to your own Tailscale account can reach it. There is no
-public URL, port forward, or shared password.
+With `remote public`, the URL works on any device from anywhere, but every
+visitor must enter your passkey on the ULTRON lock screen. Sessions last 30
+days per device; changing the passkey logs every device out. The passkey hash
+lives in `~/.openjarvis/passkey.json` (PBKDF2-SHA256, owner-only permissions);
+failed logins are rate limited. Local desktop/HUD requests stay login-free.
 
 ### Memory, vault and routing in chat
 

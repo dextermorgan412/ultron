@@ -172,9 +172,52 @@ def enable_cmd(port: int) -> None:
     )
 
 
+@remote.command("public")
+@click.option("--port", default=8000, show_default=True)
+def public_cmd(port: int) -> None:
+    """Make the passkey-protected server reachable from anywhere (Tailscale Funnel)."""
+    if not _server_ok(port):
+        raise click.ClickException(
+            f"ULTRON is not answering on 127.0.0.1:{port}. Start it first "
+            "with Start Ultron.cmd."
+        )
+    from ultron.server.passkey import is_passkey_configured
+
+    if not is_passkey_configured():
+        raise click.ClickException(
+            "Set a passkey first so the public URL is protected:\n"
+            "  uv run ultron auth set-passkey"
+        )
+    result = _run_serve("funnel", "--bg", str(port))
+    combined = f"{result.stdout}\n{result.stderr}"
+    if result.returncode != 0:
+        match = re.search(r"https://login\.tailscale\.com/\S+", combined)
+        if match:
+            raise click.ClickException(
+                "Tailscale Funnel is not enabled for your tailnet yet.\n"
+                "Open this link once in a normal browser (not an in-app "
+                "browser), approve Funnel, then run `ultron remote public` "
+                f"again:\n\n  {match.group(0)}\n"
+            )
+        detail = combined.strip() or "no output"
+        raise click.ClickException(
+            f"tailscale funnel failed (exit {result.returncode}): {detail}"
+        )
+    status = _run("funnel", "status")
+    if status.returncode != 0 or not status.stdout.strip():
+        status = _run("serve", "status")
+    click.echo("Public access enabled. Sign in with your passkey:")
+    click.echo(status.stdout.strip() or status.stderr.strip())
+    click.echo(
+        "\nAnyone with the URL must enter your passkey to use ULTRON. "
+        "Local access on this PC stays keyless. Run `ultron remote disable` "
+        "to turn public access off."
+    )
+
+
 @remote.command("disable")
 def disable_cmd() -> None:
-    """Stop publishing ULTRON to the tailnet."""
+    """Stop publishing ULTRON to the tailnet and the public internet."""
     result = _run("serve", "reset")
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()

@@ -69,3 +69,49 @@ def revoke_key() -> None:
     content = re.sub(r'api_key\s*=\s*"[^"]*"', 'api_key = ""', content)
     config_path.write_text(content, encoding="utf-8")
     click.echo("API key revoked.")
+
+
+@auth.command("set-passkey")
+@click.option(
+    "--passphrase",
+    default=None,
+    help="Passkey value. Omit to be prompted securely (recommended).",
+)
+def set_passkey_cmd(passphrase: str | None) -> None:
+    """Set the passkey required to log in from remote/public devices."""
+    from ultron.server.passkey import set_passkey
+
+    if passphrase is None:
+        passphrase = click.prompt(
+            "New ULTRON passkey (min 8 characters)",
+            hide_input=True,
+            confirmation_prompt=True,
+        )
+    try:
+        set_passkey(passphrase)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo("Passkey set. Remote visitors must enter it to unlock ULTRON.")
+    click.echo("All previously signed-in devices have been logged out.")
+
+
+@auth.command("clear-passkey")
+def clear_passkey_cmd() -> None:
+    """Remove the passkey (disables the remote login gate)."""
+    from ultron.server.passkey import clear_passkey
+
+    if clear_passkey():
+        click.echo("Passkey removed.")
+    else:
+        click.echo("No passkey was configured.")
+
+
+@auth.command("passkey-status")
+def passkey_status_cmd() -> None:
+    """Show whether a remote login passkey is configured."""
+    from ultron.server.passkey import is_passkey_configured, passkey_path
+
+    if is_passkey_configured():
+        click.echo(f"Passkey is set ({passkey_path()}).")
+    else:
+        click.echo("No passkey is set. Remote access is disabled by the gate.")
