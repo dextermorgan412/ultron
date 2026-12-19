@@ -570,8 +570,22 @@ class PublicAccessHealer(Healer):
         return False, "funnel command ran but the mapping was not confirmed"
 
 
+def _is_cloud_mode() -> bool:
+    """True on managed hosts (Render, Docker containers, cloud VMs)."""
+    for name in ("ULTRON_CLOUD", "OPENJARVIS_CLOUD"):
+        if (os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}:
+            return True
+    return False
+
+
 def default_healers(ctx: SelfHealContext) -> list[Healer]:
     """Healers in dependency order: API first, then HUD, then routing/public."""
+    if _is_cloud_mode():
+        # The platform (Docker restart policy, Render, systemd) is responsible
+        # for reviving processes, and there is no local HUD, OmniRoute gateway
+        # or Tailscale sidecar inside the container. Spawning desktop-side
+        # children here would fight the platform instead of healing it.
+        return []
     return [
         ServerHealer(ctx),
         HudHealer(ctx),

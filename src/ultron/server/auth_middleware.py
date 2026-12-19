@@ -47,6 +47,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if self._is_cors_preflight(request):
             return await call_next(request)
         if self._api_key and self._requires_auth(request.url.path):
+            # A logged-in passkey session is already full authentication for
+            # the browser UI, so public deployments can stay "passkey only"
+            # while the API key remains required for non-browser clients.
+            if self._has_passkey_session(request):
+                return await call_next(request)
             auth = request.headers.get("Authorization", "")
             if not auth:
                 return JSONResponse(
@@ -61,6 +66,19 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     status_code=401,
                 )
         return await call_next(request)
+
+    @staticmethod
+    def _has_passkey_session(request: Request) -> bool:
+        cookie_header = request.headers.get("cookie", "")
+        if not cookie_header:
+            return False
+        try:
+            from ultron.server.passkey import read_session_cookie, verify_session
+
+            token = read_session_cookie(cookie_header)
+            return bool(token) and verify_session(token)
+        except Exception:
+            return False
 
     @staticmethod
     def _is_cors_preflight(request: Request) -> bool:

@@ -25,6 +25,24 @@ from ultron.core.config import (
 )
 
 
+class TestConfigBomTolerance:
+    """Config files saved by PowerShell/Notepad must not crash startup."""
+
+    def test_utf8_bom_config_loads(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.toml"
+        body = '[intelligence]\ndefault_model = "groq/openai/gpt-oss-120b"\n'
+        path.write_bytes(b"\xef\xbb\xbf" + body.encode("utf-8"))
+        cfg = load_config(path)
+        assert cfg.intelligence.default_model == "groq/openai/gpt-oss-120b"
+
+    def test_utf16_config_loads(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.toml"
+        body = '[intelligence]\ndefault_model = "gemini-2.5-flash"\n'
+        path.write_bytes(body.encode("utf-16"))
+        cfg = load_config(path)
+        assert cfg.intelligence.default_model == "gemini-2.5-flash"
+
+
 class TestDefaults:
     def test_ultron_config_defaults(self) -> None:
         cfg = UltronConfig()

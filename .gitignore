@@ -131,3 +131,7 @@ learning.db
 minion_logs/
 *.oj-debug.json
 oj-debug.*.json
+
+# Cloud deploy secrets/state
+deploy/cloud/.env
+deploy/cloud/state/

@@ -141,3 +141,43 @@ class TestApiDocsAreGated:
         app = _make_app("oj_sk_test123")
         with TestClient(app) as c:
             assert c.get("/health").status_code == 200
+
+
+class TestPasskeySessionBypass:
+    """A logged-in passkey session authenticates browser/API use without the key."""
+
+    def test_valid_passkey_session_allows_api_without_key(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
+        from ultron.server import passkey as pk
+
+        pk.set_passkey("correct-horse-battery")
+        token = pk.create_session()
+        app = _make_app("oj_sk_test123")
+        with TestClient(
+            app, base_url="https://ultron.example.com", client=("203.0.113.5", 50000)
+        ) as c:
+            c.cookies.set(pk.COOKIE_NAME, token)
+            assert c.get("/v1/models").status_code == 200
+
+    def test_forged_session_still_rejected(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
+        from ultron.server import passkey as pk
+
+        pk.set_passkey("correct-horse-battery")
+        app = _make_app("oj_sk_test123")
+        with TestClient(
+            app, base_url="https://ultron.example.com", client=("203.0.113.5", 50000)
+        ) as c:
+            c.cookies.set(pk.COOKIE_NAME, "v1.9999999999.nonce.badsignature")
+            assert c.get("/v1/models").status_code == 401
+
+    def test_no_session_still_requires_key(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
+        from ultron.server import passkey as pk
+
+        pk.set_passkey("correct-horse-battery")
+        app = _make_app("oj_sk_test123")
+        with TestClient(
+            app, base_url="https://ultron.example.com", client=("203.0.113.5", 50000)
+        ) as c:
+            assert c.get("/v1/models").status_code == 401

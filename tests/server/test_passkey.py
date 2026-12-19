@@ -330,3 +330,48 @@ class TestWebSocketGate:
         )
         with local.websocket_connect("/ws", headers={"host": "localhost:8000"}) as ws:
             assert ws.receive_text() == "hello"
+
+
+class TestPasskeyEnvSeeding:
+    """Ephemeral cloud hosts seed the passkey from environment variables."""
+
+    def test_env_passkey_is_seeded_and_hashed(self, isolated_home, monkeypatch):
+        monkeypatch.setenv("ULTRON_PASSKEY", PASSKEY)
+        assert pk.ensure_passkey_from_env() is True
+        assert pk.is_passkey_configured()
+        raw = pk.passkey_path().read_text(encoding="utf-8")
+        assert PASSKEY not in raw
+        assert pk.verify_passkey(PASSKEY)
+
+    def test_env_json_seeds_exact_record(self, isolated_home, monkeypatch):
+        pk.set_passkey(PASSKEY)
+        record = pk.passkey_path().read_text(encoding="utf-8")
+        pk.clear_passkey()
+        monkeypatch.setenv("ULTRON_PASSKEY_JSON", record)
+        assert pk.ensure_passkey_from_env() is True
+        assert pk.verify_passkey(PASSKEY)
+
+    def test_existing_file_wins_over_env(self, isolated_home, monkeypatch):
+        pk.set_passkey(PASSKEY)
+        monkeypatch.setenv("ULTRON_PASSKEY", "a-different-passkey")
+        assert pk.ensure_passkey_from_env() is False
+        assert pk.verify_passkey(PASSKEY)
+        assert not pk.verify_passkey("a-different-passkey")
+
+    def test_short_env_passkey_is_ignored(self, isolated_home, monkeypatch):
+        monkeypatch.setenv("ULTRON_PASSKEY", "short")
+        assert pk.ensure_passkey_from_env() is False
+        assert not pk.is_passkey_configured()
+
+    def test_invalid_json_is_ignored(self, isolated_home, monkeypatch):
+        monkeypatch.setenv("ULTRON_PASSKEY_JSON", "{not json")
+        assert pk.ensure_passkey_from_env() is False
+        assert not pk.is_passkey_configured()
+
+    def test_env_passkey_activates_gate(self, isolated_home, monkeypatch):
+        monkeypatch.setenv("ULTRON_PASSKEY", PASSKEY)
+        assert pk.ensure_passkey_from_env() is True
+        client = _remote()
+        assert client.get("/v1/ping").status_code == 401
+        assert client.post("/auth/login", json={"passkey": PASSKEY}).status_code == 200
+        assert client.get("/v1/ping").status_code == 200

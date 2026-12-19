@@ -2114,6 +2114,21 @@ def _parse_mining_section(data: dict) -> Optional["MiningConfig"]:
     )
 
 
+def _read_toml_text(config_path: Path) -> str:
+    """Read a TOML file tolerating BOMs written by editors and PowerShell.
+
+    Windows PowerShell 5's ``Set-Content -Encoding UTF8`` and Notepad prepend
+    a UTF-8 BOM, and ``Out-File -Encoding Unicode`` writes UTF-16. ``tomllib``
+    rejects both, which used to crash every command that loads config.
+    """
+    raw = config_path.read_bytes()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw[3:].decode("utf-8")
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16")
+    return raw.decode("utf-8")
+
+
 @functools.lru_cache(maxsize=1)
 def load_config(path: Optional[Path] = None) -> UltronConfig:
     """Detect hardware, build defaults, overlay TOML overrides.
@@ -2138,8 +2153,7 @@ def load_config(path: Optional[Path] = None) -> UltronConfig:
     cfg._config_path = config_path
     cfg._config_dir = config_path.parent
     if config_path.exists():
-        with open(config_path, "rb") as fh:
-            data = tomllib.load(fh)
+        data = tomllib.loads(_read_toml_text(config_path))
 
         # Run backward-compat migrations before applying
         _migrate_toml_data(data, cfg)

@@ -548,6 +548,15 @@ def create_app(
         allow_headers=["*"],
     )
 
+    # Seed the passkey hash from ULTRON_PASSKEY / ULTRON_PASSKEY_JSON on hosts
+    # with ephemeral state (Render, containers) before the gate is installed.
+    try:
+        from ultron.server.passkey import ensure_passkey_from_env
+
+        ensure_passkey_from_env()
+    except Exception as exc:
+        logger.debug("Passkey env seeding skipped: %s", exc)
+
     # Passkey login gate for Tailscale/public access. Added last so it is the
     # outermost middleware and also guards WebSocket upgrades. Inactive until
     # a passkey is set; direct loopback requests (desktop app, local HUD) stay
@@ -601,6 +610,15 @@ def create_app(
                 static_dir / "index.html",
                 headers=_NO_CACHE_HEADERS,
             )
+
+    # Optional self keep-alive for free hosts that sleep when idle
+    # (ULTRON_KEEPALIVE_URL). No-op when unset.
+    try:
+        from ultron.server.keepalive import start_keepalive
+
+        start_keepalive()
+    except Exception as exc:
+        logger.debug("Keep-alive init skipped: %s", exc)
 
     return app
 

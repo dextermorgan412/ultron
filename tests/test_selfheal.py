@@ -354,6 +354,16 @@ def test_selfheal_cli_json_and_exit_codes(monkeypatch):
     assert bad.exit_code == 1
 
 
+def test_default_healers_empty_in_cloud_mode(monkeypatch, tmp_path):
+    from ultron.selfheal import default_healers
+
+    monkeypatch.setenv("ULTRON_CLOUD", "1")
+    assert default_healers(SelfHealContext(home_dir=tmp_path)) == []
+    monkeypatch.delenv("ULTRON_CLOUD")
+    names = [h.name for h in default_healers(SelfHealContext(home_dir=tmp_path))]
+    assert names == ["server", "hud", "omniroute", "public"]
+
+
 def test_cli_import_is_lazy_no_torch_or_serve():
     code = (
         "import sys, ultron.cli;"

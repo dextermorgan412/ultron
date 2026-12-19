@@ -78,6 +78,10 @@ RUN groupadd --system --gid 10001 openjarvis && \
     useradd --system --uid 10001 --gid openjarvis \
         --create-home --home-dir /home/openjarvis openjarvis
 ENV HOME=/home/openjarvis
+# Managed-host mode: platform restarts replace local self-heal child spawning
+# and there is no desktop HUD/OmniRoute/Tailscale sidecar in the container.
+ENV ULTRON_CLOUD=1
+ENV PYTHONUNBUFFERED=1
 USER openjarvis
 
 EXPOSE 8000

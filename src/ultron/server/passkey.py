@@ -26,6 +26,8 @@ import hashlib
 import hmac
 import html
 import json
+import logging
+import os
 import secrets
 import threading
 import time
@@ -35,6 +37,8 @@ from typing import Any, Mapping
 
 from ultron.core.paths import get_config_dir
 from ultron.security.file_utils import secure_write_json
+
+logger = logging.getLogger(__name__)
 
 COOKIE_NAME = "ultron_session"
 SESSION_TTL_SECONDS = 30 * 24 * 60 * 60  # 30 days
@@ -108,6 +112,55 @@ def clear_passkey() -> bool:
         return True
     except FileNotFoundError:
         return False
+
+
+def _env_value(*names: str) -> str:
+    for name in names:
+        value = (os.environ.get(name) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def ensure_passkey_from_env() -> bool:
+    """Seed ``passkey.json`` from environment on hosts with ephemeral disks.
+
+    Cloud platforms (Render, containers, VPS images) start with no state
+    directory, so a passkey set only on the local PC would vanish and leave
+    the public gate inactive. Set ``ULTRON_PASSKEY`` (plain text, hashed on
+    first boot) or ``ULTRON_PASSKEY_JSON`` (contents of passkey.json) and the
+    server recreates the file before accepting requests.
+
+    An existing ``passkey.json`` always wins so a rotated passkey is never
+    overwritten by a stale environment value. Returns True if a file was
+    written.
+    """
+    if is_passkey_configured():
+        return False
+
+    raw_json = _env_value("ULTRON_PASSKEY_JSON", "OPENJARVIS_PASSKEY_JSON")
+    if raw_json:
+        try:
+            data = json.loads(raw_json)
+        except ValueError:
+            logger.warning("ULTRON_PASSKEY_JSON is not valid JSON; ignoring it")
+        else:
+            if isinstance(data, dict) and data.get("algorithm") == "pbkdf2_sha256":
+                secure_write_json(passkey_path(), data)
+                logger.info("Seeded passkey hash from ULTRON_PASSKEY_JSON")
+                return True
+            logger.warning("ULTRON_PASSKEY_JSON is not a pbkdf2_sha256 record")
+
+    passphrase = _env_value("ULTRON_PASSKEY", "OPENJARVIS_PASSKEY")
+    if passphrase:
+        try:
+            set_passkey(passphrase)
+        except ValueError as exc:
+            logger.warning("ULTRON_PASSKEY rejected: %s", exc)
+        else:
+            logger.info("Seeded passkey from ULTRON_PASSKEY")
+            return True
+    return False
 
 
 def _load_record() -> dict[str, Any] | None:
