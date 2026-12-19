@@ -217,6 +217,27 @@ def serve(
     print_banner(quiet=(ctx.obj or {}).get("quiet", False))
     console = Console(stderr=True)
 
+    # Startup phase timings: logged for diagnosis and saved to boot-timing.json
+    # so selfheal can flag slow boots instead of users staring at a dead HUD.
+    import threading
+    import time as _time
+
+    _boot_t0 = _time.perf_counter()
+    _last_phase = _boot_t0
+    _phases: dict[str, float] = {}
+
+    def _phase(name: str) -> None:
+        nonlocal _last_phase
+        now = _time.perf_counter()
+        _phases[name] = round(now - _last_phase, 2)
+        logger.info(
+            "startup phase %-12s %6.2fs (elapsed %6.2fs)",
+            name,
+            _phases[name],
+            now - _boot_t0,
+        )
+        _last_phase = now
+
     # Check for server dependencies
     try:
         import uvicorn  # noqa: F401
@@ -237,6 +258,7 @@ def serve(
     load_env_file()
     inject_credentials()
 
+    _phase("config")
     config = load_config()
 
     # Resolve host/port from CLI args or config
@@ -277,12 +299,14 @@ def serve(
         sys.exit(1)
 
     engine_name, engine = resolved
+    _phase("engine")
 
     # Apply security guardrails
     from ultron.security import setup_security
 
     sec = setup_security(config, engine, bus)
     engine = sec.engine
+    _phase("security")
 
     # If cloud API keys are set, prepare a cloud engine. We build the
     # MultiEngine after local discovery so healthy local fallbacks such as
@@ -315,6 +339,7 @@ def serve(
                 )
         except Exception as exc:
             logger.debug("Cloud engine init failed: %s", exc)
+    _phase("cloud")
 
     # Wrap engine with InstrumentedEngine for telemetry recording
     try:
@@ -336,6 +361,7 @@ def serve(
         engine = InstrumentedEngine(engine, bus, energy_monitor=energy_mon)
     except Exception as exc:
         logger.debug("Engine instrumentation failed: %s", exc)
+    _phase("instrument")
 
     # Discover models
     all_engines = discover_engines(config)
@@ -394,6 +420,7 @@ def serve(
             "For MLX: start the MLX OpenAI-compatible server on the configured host."
         )
         sys.exit(1)
+    _phase("discovery")
 
     # Set up the memory backend before resolving agent and channel tools so
     # storage/retrieval tools receive a live backend. ``context_from_memory``
@@ -405,9 +432,11 @@ def serve(
         from ultron.core.registry import MemoryRegistry
         from ultron.tools import storage
 
-        storage.ensure_backends()
-
         mem_key = config.memory.default_backend
+        # Load only the configured backend. Importing every optional backend
+        # just to use sqlite used to pull faiss -> torch (~9s) on every boot.
+        if not MemoryRegistry.contains(mem_key):
+            storage.ensure_backend(mem_key)
         if MemoryRegistry.contains(mem_key):
             memory_backend = MemoryRegistry.create(
                 mem_key,
@@ -416,6 +445,7 @@ def serve(
             console.print("  Memory:    [cyan]active[/cyan]")
     except Exception as exc:
         logger.debug("Memory backend init failed: %s", exc)
+    _phase("memory")
 
     # Resolve agent
     agent = None
@@ -519,6 +549,7 @@ def serve(
 
             console.print(f"[yellow]Agent '{agent_key}' failed to load: {exc}[/yellow]")
             traceback.print_exc()
+    _phase("agent")
 
     # Set up channel backend if enabled
     channel_bridge = None
@@ -590,7 +621,9 @@ def serve(
         )
         _wire_system.wire_channel(channel_bridge)
 
-    # Set up speech backend
+    # Set up speech backend. Resolution is a cheap readiness check only --
+    # model weights load in a background warm-up thread after the server is
+    # listening, so speech can never delay startup again.
     speech_backend = None
     try:
         from ultron.speech._discovery import get_speech_backend
@@ -600,6 +633,7 @@ def serve(
             console.print(f"  Speech: [cyan]{speech_backend.backend_id}[/cyan]")
     except Exception as exc:
         logger.debug("Speech backend discovery failed: %s", exc)
+    _phase("speech")
 
     # Create app
     from ultron.server.app import create_app
@@ -823,6 +857,44 @@ def serve(
         webhook_config=webhook_config,
         cors_origins=cors_origins,
     )
+    _phase("app")
+
+    # Warm speech weights in the background only after the API can answer.
+    # Resolution above is cheap; loading CTranslate2/Whisper takes seconds and
+    # must never sit between "launch" and "healthy".
+    if speech_backend is not None and callable(getattr(speech_backend, "warm", None)):
+
+        def _warm_speech() -> None:
+            _time.sleep(2.0)
+            try:
+                speech_backend.warm()
+            except Exception as exc:
+                logger.debug("Speech warm-up failed: %s", exc)
+
+        threading.Thread(
+            target=_warm_speech, daemon=True, name="ultron-speech-warm"
+        ).start()
+
+    # Persist startup timings for selfheal (not under pytest).
+    try:
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            import json as _json
+
+            _total_before_bind = round(_time.perf_counter() - _boot_t0, 2)
+            logger.info("startup ready in %.2fs", _total_before_bind)
+            (get_config_dir() / "boot-timing.json").write_text(
+                _json.dumps(
+                    {
+                        "timestamp": _time.time(),
+                        "total_seconds": _total_before_bind,
+                        "phases": _phases,
+                    },
+                    indent=1,
+                ),
+                encoding="utf-8",
+            )
+    except Exception as exc:
+        logger.debug("Could not write boot timings: %s", exc)
 
     console.print(
         f"[green]Starting Ultron API server[/green]\n"

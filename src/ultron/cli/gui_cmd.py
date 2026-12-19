@@ -12,6 +12,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -584,6 +585,22 @@ def gui(frontend_port: int, api_port: int, no_server: bool, no_browser: bool) ->
 
         watch_api = _api_healthy(api_port)
         failures = 0
+        heal_stop = threading.Event()
+        heal_engine = None
+        if launched_api:
+            # Auto-repair watchdog: if the API or HUD dies while the GUI is
+            # open, bring it back instead of showing a dead page. Only when
+            # this command owns the API lifecycle (not with --no-server).
+            from ultron.selfheal import SelfHealEngine, watch_forever
+
+            heal_engine = SelfHealEngine()
+            threading.Thread(
+                target=watch_forever,
+                args=(heal_engine, heal_stop),
+                kwargs={"interval": 15.0, "initial_delay": 20.0},
+                daemon=True,
+                name="ultron-selfheal",
+            ).start()
         while True:
             owner.refresh()
             try:
@@ -601,6 +618,20 @@ def gui(frontend_port: int, api_port: int, no_server: bool, no_browser: bool) ->
             failures += 1
             if failures < _API_FAILURES_BEFORE_DOWN or _daemon_pid_alive(api_port):
                 continue
+            repaired = False
+            if launched_api and heal_engine is not None:
+                try:
+                    report = heal_engine.run_once(fix=True)
+                    repaired = bool(report.get("ok")) or _api_healthy(api_port)
+                except Exception:
+                    repaired = False
+            if repaired:
+                watch_api = True
+                failures = 0
+                console.print(
+                    "[yellow]ULTRON API had stopped; auto-repaired and back online.[/yellow]"
+                )
+                continue
             console.print(
                 "[red]The API server stopped or failed to start; "
                 "shutting down the frontend.[/red]\n"
@@ -611,6 +642,8 @@ def gui(frontend_port: int, api_port: int, no_server: bool, no_browser: bool) ->
     except KeyboardInterrupt:
         pass
     finally:
+        if "heal_stop" in locals():
+            heal_stop.set()
         atexit.unregister(shutdown)
         for signum, previous in handlers.items():
             with contextlib.suppress(OSError, ValueError):

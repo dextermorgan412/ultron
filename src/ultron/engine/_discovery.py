@@ -162,15 +162,27 @@ def discover_engines(config: UltronConfig) -> List[Tuple[str, InferenceEngine]]:
 def discover_models(
     engines: List[Tuple[str, InferenceEngine]],
 ) -> Dict[str, List[str]]:
-    """Call ``list_models()`` on each engine and return a dict."""
-    result: Dict[str, List[str]] = {}
-    for key, engine in engines:
+    """Call ``list_models()`` on each engine and return a dict.
+
+    Probes run concurrently: each engine's HTTP call has its own timeout, so
+    a serial loop paid the SUM of those timeouts at boot (several seconds on
+    Windows where dead loopback ports time out). Ordering in the returned dict
+    follows *engines* so output stays deterministic.
+    """
+    if not engines:
+        return {}
+
+    def _list(item: Tuple[str, InferenceEngine]) -> List[str]:
+        key, engine = item
         try:
-            result[key] = engine.list_models()
+            return list(engine.list_models() or [])
         except Exception as exc:
             logger.debug("Failed to list models for engine %r: %s", key, exc)
-            result[key] = []
-    return result
+            return []
+
+    with ThreadPoolExecutor(max_workers=len(engines)) as pool:
+        listed = list(pool.map(_list, engines))
+    return {key: models for (key, _), models in zip(engines, listed)}
 
 
 def get_engine(

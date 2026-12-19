@@ -163,13 +163,25 @@ def test_faster_whisper_health_no_model():
         assert "uv sync --extra desktop" in (backend.last_error() or "")
 
 
-def test_faster_whisper_health_captures_load_error():
+def test_faster_whisper_health_stays_lightweight():
+    """Health must not load the model (that blocked server startup for 90s+)."""
+    mock_model = MagicMock()
+    with patch(
+        "ultron.speech.faster_whisper.WhisperModel",
+        return_value=mock_model,
+    ) as mock_whisper:
+        backend = FasterWhisperBackend()
+        assert backend.health() is True
+    mock_whisper.assert_not_called()
+
+
+def test_faster_whisper_warm_captures_load_error():
     with patch(
         "ultron.speech.faster_whisper.WhisperModel",
         side_effect=RuntimeError("missing cublas64_12.dll"),
     ):
         backend = FasterWhisperBackend()
-        assert backend.health() is False
+        assert backend.warm() is False
         assert "missing cublas64_12.dll" in (backend.last_error() or "")
 
 

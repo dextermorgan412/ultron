@@ -95,6 +95,9 @@ def _orchestrate_step(
         c = getattr(msg.usage, "output_tokens", 0)
 
     elif endpoint == "openai":
+        from ultron.agents.hybrid._openai_retry import patch_openai_globally
+
+        patch_openai_globally()
         from openai import OpenAI
 
         client = OpenAI(timeout=600.0)

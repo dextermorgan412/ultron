@@ -57,12 +57,11 @@ from ultron.agents.hybrid._prices import (
 )
 from ultron.engine._stubs import InferenceEngine
 
-# Install OpenAI SDK retry + per-org concurrency cap at import time so
-# every paradigm (advisors, conductor, minions, mini_swe_agent's cloud
-# loop, archon, …) inherits the hardening without each call site having
-# to remember to opt in. See ``_openai_retry.py`` for the env knobs
-# (default: 4 concurrent, 8 retries, 2s/60s exponential backoff w/ jitter).
-patch_openai_globally()
+# NOTE: the OpenAI SDK retry/concurrency hardening is applied lazily right
+# before each LocalCloudAgent SDK client is created (see _call_openai and
+# friends), instead of at module import time. Importing openai costs several
+# seconds and used to run on every `ultron serve` boot just to import the
+# agents package -- even when no hybrid agent was ever used.
 
 # Anthropic server-side web_search: $10 per 1000 searches.
 WEB_SEARCH_COST_PER_CALL = 0.01
@@ -550,6 +549,7 @@ class LocalCloudAgent(BaseAgent):
     ) -> Tuple[str, int, int]:
         """Single OpenAI call. Returns (text, p_tok, c_tok). Trace-captured;
         also records any tool_calls the model emits."""
+        patch_openai_globally()
         from openai import OpenAI
 
         client = OpenAI(timeout=timeout)
@@ -646,6 +646,7 @@ class LocalCloudAgent(BaseAgent):
         Trace events use ``"kind": "openrouter"`` so the dashboard can
         distinguish them from native OpenAI calls.
         """
+        patch_openai_globally()
         from openai import OpenAI
 
         if model.startswith("openrouter/"):
@@ -804,6 +805,7 @@ class LocalCloudAgent(BaseAgent):
         the local model emits (vLLM exposes them in
         ``resp.choices[0].message.tool_calls`` when ``--enable-auto-tool-choice``
         is on)."""
+        patch_openai_globally()
         from openai import OpenAI
 
         client = OpenAI(base_url=endpoint, api_key="EMPTY", timeout=timeout)
@@ -1014,6 +1016,7 @@ class LocalCloudAgent(BaseAgent):
         output. Token usage is summed from ``response.usage``
         (``input_tokens`` / ``output_tokens``).
         """
+        patch_openai_globally()
         from openai import OpenAI
 
         del max_turns  # Responses API resolves search server-side in one call.

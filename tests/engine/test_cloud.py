@@ -842,12 +842,14 @@ class TestCloudEngineDeepSeek:
         with mock.patch.dict("sys.modules", {"openai": fake_openai}):
             EngineRegistry.register_value("cloud", CloudEngine)
             engine = CloudEngine()
+            # Clients are built lazily on first access (startup stays fast).
+            client = engine._deepseek_client
 
         fake_openai.OpenAI.assert_any_call(
             base_url="https://api.deepseek.com/v1",
             api_key="sk-deepseek-test",
         )
-        assert engine._deepseek_client is not None
+        assert client is not None
 
     def test_health_and_list_models_gated_on_deepseek_key(
         self, monkeypatch: pytest.MonkeyPatch

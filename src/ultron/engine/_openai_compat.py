@@ -300,8 +300,13 @@ class _OpenAICompatibleEngine(AsyncHTTPEngineMixin, InferenceEngine):
             ) from exc
 
     def list_models(self) -> List[str]:
+        # Bounded timeout: on Windows an unopened loopback port silently drops
+        # SYNs (2s connect timeout) instead of refusing, so the client's
+        # 600s default must never be used for discovery.
         try:
-            resp = self._client.get(f"{self._api_prefix}/models")
+            resp = self._client.get(
+                f"{self._api_prefix}/models", timeout=self._probe_timeout() * 4
+            )
             resp.raise_for_status()
         except (
             httpx.ConnectError,
@@ -318,9 +323,28 @@ class _OpenAICompatibleEngine(AsyncHTTPEngineMixin, InferenceEngine):
         data = resp.json()
         return [m["id"] for m in data.get("data", [])]
 
+    def _probe_timeout(self) -> float:
+        """Discovery timeout: short for loopback engines, normal for remote.
+
+        Local engines answer in milliseconds when alive; waiting 2s+ on dead
+        loopback ports (which Windows silently drops instead of refusing) was
+        the main reason server discovery took ~10s. Remote hosts keep 2s.
+        """
+        try:
+            from urllib.parse import urlparse
+
+            hostname = (urlparse(self._host).hostname or "").lower()
+        except Exception:
+            hostname = ""
+        if hostname in ("localhost", "127.0.0.1", "::1"):
+            return 0.5
+        return 2.0
+
     def health(self) -> bool:
         try:
-            resp = self._client.get(f"{self._api_prefix}/models", timeout=2.0)
+            resp = self._client.get(
+                f"{self._api_prefix}/models", timeout=self._probe_timeout()
+            )
             return resp.status_code == 200
         except Exception as exc:
             logger.debug(

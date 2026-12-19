@@ -215,11 +215,46 @@ def ensure_services() -> None:
                 creationflags=NOWIN,
             )
         )
-    for _ in range(180):
+    # Wait for the pair to listen. Server startup is now a few seconds (heavy
+    # imports and speech weights are off the boot path), so 60s is generous;
+    # the self-heal watchdog takes over if something is still wedged.
+    for _ in range(60):
         if _port_open(20128) and _port_open(port):
             return
         time.sleep(1)
     log.warning("Services did not come up in time")
+
+
+def start_selfheal(notify=None) -> threading.Event:
+    """Start the auto-repair watchdog thread; returns its stop event."""
+    from ultron.selfheal import SelfHealEngine, watch_forever
+
+    stop = threading.Event()
+    engine = SelfHealEngine()
+
+    def on_report(report: dict) -> None:
+        for item in report.get("results") or []:
+            if not item.get("repaired"):
+                continue
+            message = (
+                f"Auto-repaired {item.get('name')}: "
+                f"{item.get('detail') or item.get('problem', '')}"
+            )
+            log.warning(message)
+            if notify is not None:
+                try:
+                    notify("ULTRON self-repair", message[:250])
+                except Exception:
+                    pass
+
+    threading.Thread(
+        target=watch_forever,
+        args=(engine, stop),
+        kwargs={"interval": 15.0, "on_report": on_report, "initial_delay": 8.0},
+        daemon=True,
+        name="ultron-selfheal",
+    ).start()
+    return stop
 
 
 def stop_services() -> None:
@@ -976,6 +1011,7 @@ class UltronApp:
         self.state = ""
         self.icon = None
         self.done = False
+        self._selfheal_stop: threading.Event | None = None
 
     def _image(self, rgb):
         from PIL import Image, ImageDraw
@@ -1074,14 +1110,21 @@ class UltronApp:
         save_settings(self.s)
 
     def quit(self, icon, _item) -> None:
+        if self._selfheal_stop is not None:
+            self._selfheal_stop.set()
         self.mouth.stop()
         stop_services()
         self.done = True
         icon.stop()
 
+    def _notify(self, title: str, message: str) -> None:
+        if self.icon is not None:
+            self.icon.notify(message, title)
+
     def _boot(self) -> None:
         self.set_state("starting")
         ensure_services()
+        self._selfheal_stop = start_selfheal(self._notify)
         threading.Thread(target=self._events, daemon=True, name="ultron-events").start()
         threading.Thread(target=self.ears.run, daemon=True, name="ultron-ears").start()
         self.mouth.say("Ultron online.")

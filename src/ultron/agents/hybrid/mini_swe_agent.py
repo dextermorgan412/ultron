@@ -703,6 +703,9 @@ def _loop_cloud_openai(
       malformed JSON by treating it as an empty arg dict (matches the
       ``_loop_local`` behavior).
     """
+    from ultron.agents.hybrid._openai_retry import patch_openai_globally
+
+    patch_openai_globally()
     from openai import OpenAI
 
     client = OpenAI(timeout=600.0)
@@ -1358,6 +1361,9 @@ def _loop_local(
     # next turn's pre-call check fires again. Earlier we used 24k + keep=4
     # but still saw 28k-input 400s on the n=100 SWE sweep (the keep window
     # alone routinely exceeded the budget once bash outputs piled up).
+    from ultron.agents.hybrid._openai_retry import patch_openai_globally
+
+    patch_openai_globally()
     from openai import OpenAI
 
     client = OpenAI(base_url=endpoint, api_key="EMPTY", timeout=600.0)

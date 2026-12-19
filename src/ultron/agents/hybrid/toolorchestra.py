@@ -458,6 +458,9 @@ def _call_orchestrator_with_tool_calls(
     observed 2026-05-19 on the paper-match smoke; same path was buggy on
     the default pool too, just less reproducibly.)
     """
+    from ultron.agents.hybrid._openai_retry import patch_openai_globally
+
+    patch_openai_globally()
     from openai import OpenAI
 
     client = OpenAI(base_url=endpoint, api_key="EMPTY", timeout=timeout)

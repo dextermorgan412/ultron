@@ -9,10 +9,22 @@ from typing import List, Optional
 from ultron.core.registry import SpeechRegistry
 from ultron.speech._stubs import SpeechBackend, TranscriptionResult
 
-try:
-    from openai import OpenAI
-except ImportError:
-    OpenAI = None  # type: ignore[assignment, misc]
+# ``openai`` costs ~3s to import; defer it until the cloud backend is
+# actually constructed. The module-level name stays patchable for tests.
+_UNLOADED = object()
+OpenAI = _UNLOADED  # type: ignore[assignment]
+
+
+def _load_openai_cls():
+    global OpenAI
+    if OpenAI is _UNLOADED:
+        try:
+            from openai import OpenAI as _OpenAI
+        except ImportError:
+            OpenAI = None  # type: ignore[assignment]
+        else:
+            OpenAI = _OpenAI
+    return OpenAI
 
 
 @SpeechRegistry.register("openai")
@@ -24,8 +36,9 @@ class OpenAIWhisperBackend(SpeechBackend):
     def __init__(self, api_key: Optional[str] = None) -> None:
         self._api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
         self._client: Optional[OpenAI] = None
-        if self._api_key and OpenAI is not None:
-            self._client = OpenAI(api_key=self._api_key)
+        client_cls = _load_openai_cls() if self._api_key else None
+        if self._api_key and client_cls is not None:
+            self._client = client_cls(api_key=self._api_key)
 
     def transcribe(
         self,

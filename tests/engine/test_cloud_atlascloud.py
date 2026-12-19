@@ -120,7 +120,9 @@ class TestAtlasCloudInit:
             if not EngineRegistry.contains("cloud"):
                 EngineRegistry.register_value("cloud", CloudEngine)
             engine = CloudEngine()
-        assert engine._atlascloud_client is not None
+            # Clients are built lazily on first access (startup stays fast).
+            atlas_client = engine._atlascloud_client
+        assert atlas_client is not None
         fake_openai.OpenAI.assert_called_once_with(
             base_url="https://api.atlascloud.ai/v1", api_key="apikey-test"
         )

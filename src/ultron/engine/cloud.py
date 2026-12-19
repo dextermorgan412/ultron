@@ -5,9 +5,11 @@ OpenAI, Anthropic, Google, MiniMax, DeepSeek, and Atlas Cloud API backends.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import os
+import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Sequence
@@ -435,6 +437,54 @@ def _convert_tools_to_google(
     return declarations
 
 
+# Client attribute -> provider env keys / SDK module. Kept at module scope so
+# CloudEngine can answer ``health()`` without importing heavyweight SDKs
+# (a cold ``google.genai`` import alone costs 5-7 seconds, which used to stall
+# every server boot because serve.py eagerly built a CloudEngine).
+_CLOUD_CLIENT_ATTRS: tuple[str, ...] = (
+    "_openai_client",
+    "_anthropic_client",
+    "_google_client",
+    "_openrouter_client",
+    "_atlascloud_client",
+    "_minimax_client",
+    "_deepseek_client",
+    "_groq_client",
+    "_cerebras_client",
+    "_codex_client",
+)
+_CLOUD_PROVIDER_MODULES: dict[str, tuple[tuple[str, ...], str]] = {
+    "_openai_client": (("OPENAI_API_KEY",), "openai"),
+    "_anthropic_client": (("ANTHROPIC_API_KEY",), "anthropic"),
+    "_google_client": (("GEMINI_API_KEY", "GOOGLE_API_KEY"), "google.genai"),
+    "_openrouter_client": (("OPENROUTER_API_KEY",), "openai"),
+    "_atlascloud_client": (("ATLASCLOUD_API_KEY",), "openai"),
+    "_minimax_client": (("MINIMAX_API_KEY",), "openai"),
+    "_deepseek_client": (("DEEPSEEK_API_KEY",), "openai"),
+    "_groq_client": (("GROQ_API_KEY",), "openai"),
+    "_cerebras_client": (("CEREBRAS_API_KEY",), "openai"),
+    "_codex_client": (("OPENAI_CODEX_API_KEY",), "openai"),
+}
+_OPENAI_CLIENT_BASE_URLS: dict[str, str | None] = {
+    "_openai_client": None,
+    "_openrouter_client": "https://openrouter.ai/api/v1",
+    "_atlascloud_client": "https://api.atlascloud.ai/v1",
+    "_minimax_client": "https://api.minimax.io/v1",
+    "_deepseek_client": "https://api.deepseek.com/v1",
+    "_groq_client": "https://api.groq.com/openai/v1",
+    "_cerebras_client": "https://api.cerebras.ai/v1",
+}
+
+
+def _cloud_module_available(name: str) -> bool:
+    """Check whether *name* is importable without executing the import."""
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError, ModuleNotFoundError):
+        root = name.split(".", 1)[0]
+        return name in sys.modules or root in sys.modules
+
+
 @EngineRegistry.register("cloud")
 class CloudEngine(InferenceEngine):
     """Cloud inference via OpenAI, Anthropic, Google, MiniMax, DeepSeek, and
@@ -444,126 +494,76 @@ class CloudEngine(InferenceEngine):
     is_cloud = True
 
     def __init__(self) -> None:
-        self._openai_client: Any = None
-        self._anthropic_client: Any = None
-        self._google_client: Any = None
-        self._openrouter_client: Any = None
-        self._atlascloud_client: Any = None
-        self._minimax_client: Any = None
-        self._deepseek_client: Any = None
-        self._groq_client: Any = None
-        self._cerebras_client: Any = None
-        self._codex_client: Any = None
+        # Provider clients are built lazily on first access (see
+        # ``__getattr__``) so constructing a CloudEngine -- done on every
+        # server boot -- never imports openai/anthropic/google-genai.
         # Gemini thought_signatures: tool_call_id -> signature bytes
         self._thought_sigs: Dict[str, bytes] = {}
-        self._init_clients()
 
-    def _init_clients(self) -> None:
-        if os.environ.get("OPENAI_API_KEY"):
-            try:
-                import openai
-
-                self._openai_client = openai.OpenAI()
-            except ImportError:
-                pass
-        if os.environ.get("ANTHROPIC_API_KEY"):
-            try:
-                import anthropic
-
-                self._anthropic_client = anthropic.Anthropic()
-            except ImportError:
-                pass
-        gemini_key = os.environ.get("GEMINI_API_KEY") or os.environ.get(
-            "GOOGLE_API_KEY"
-        )
-        if gemini_key:
-            try:
-                from google import genai
-
-                self._google_client = genai.Client(api_key=gemini_key)
-            except ImportError:
-                pass
-        openrouter_key = os.environ.get("OPENROUTER_API_KEY")
-        if openrouter_key:
-            try:
-                import openai
-
-                self._openrouter_client = openai.OpenAI(
-                    base_url="https://openrouter.ai/api/v1",
-                    api_key=openrouter_key,
-                )
-            except ImportError:
-                pass
-        atlascloud_key = os.environ.get("ATLASCLOUD_API_KEY")
-        if atlascloud_key:
-            try:
-                import openai
-
-                self._atlascloud_client = openai.OpenAI(
-                    base_url="https://api.atlascloud.ai/v1",
-                    api_key=atlascloud_key,
-                )
-            except ImportError:
-                pass
-        minimax_key = os.environ.get("MINIMAX_API_KEY")
-        if minimax_key:
-            try:
-                import openai
-
-                self._minimax_client = openai.OpenAI(
-                    base_url="https://api.minimax.io/v1",
-                    api_key=minimax_key,
-                )
-            except ImportError:
-                pass
-        deepseek_key = os.environ.get("DEEPSEEK_API_KEY")
-        if deepseek_key:
-            try:
-                import openai
-
-                self._deepseek_client = openai.OpenAI(
-                    base_url="https://api.deepseek.com/v1",
-                    api_key=deepseek_key,
-                )
-            except ImportError:
-                pass
-        groq_key = os.environ.get("GROQ_API_KEY")
-        if groq_key:
-            try:
-                import openai
-
-                self._groq_client = openai.OpenAI(
-                    base_url="https://api.groq.com/openai/v1",
-                    api_key=groq_key,
-                )
-            except ImportError:
-                pass
-        cerebras_key = os.environ.get("CEREBRAS_API_KEY")
-        if cerebras_key:
-            try:
-                import openai
-
-                self._cerebras_client = openai.OpenAI(
-                    base_url="https://api.cerebras.ai/v1",
-                    api_key=cerebras_key,
-                )
-            except ImportError:
-                pass
-        # Codex — uses the OpenAI Responses API.
-        # Supports both standard API keys (api.openai.com) and ChatGPT
-        # OAuth tokens (chatgpt.com) via OPENAI_CODEX_BASE_URL override.
-        codex_token = os.environ.get("OPENAI_CODEX_API_KEY")
-        if codex_token:
+    def _build_client(self, attr: str) -> Any:
+        if attr == "_codex_client":
+            # Codex — uses the OpenAI Responses API.
+            # Supports both standard API keys (api.openai.com) and ChatGPT
+            # OAuth tokens (chatgpt.com) via OPENAI_CODEX_BASE_URL override.
+            codex_token = os.environ.get("OPENAI_CODEX_API_KEY")
+            if not codex_token:
+                return None
             codex_url = os.environ.get(
-                "OPENAI_CODEX_BASE_URL",
-                "https://api.openai.com/v1",
+                "OPENAI_CODEX_BASE_URL", "https://api.openai.com/v1"
             ).rstrip("/")
             if not codex_url.endswith("/responses"):
                 codex_url += "/responses"
-            self._codex_client = {
-                "token": codex_token,
-                "url": codex_url,
-            }
+            return {"token": codex_token, "url": codex_url}
+        if attr == "_anthropic_client":
+            if not os.environ.get("ANTHROPIC_API_KEY"):
+                return None
+            try:
+                import anthropic
+
+                return anthropic.Anthropic()
+            except ImportError:
+                return None
+        if attr == "_google_client":
+            gemini_key = os.environ.get("GEMINI_API_KEY") or os.environ.get(
+                "GOOGLE_API_KEY"
+            )
+            if not gemini_key:
+                return None
+            try:
+                from google import genai
+
+                return genai.Client(api_key=gemini_key)
+            except ImportError:
+                return None
+        if attr in _OPENAI_CLIENT_BASE_URLS:
+            keys, _ = _CLOUD_PROVIDER_MODULES[attr]
+            api_key = next(
+                (os.environ.get(k) for k in keys if os.environ.get(k)), None
+            )
+            if not api_key:
+                return None
+            try:
+                import openai
+
+                base_url = _OPENAI_CLIENT_BASE_URLS[attr]
+                if base_url:
+                    return openai.OpenAI(base_url=base_url, api_key=api_key)
+                return openai.OpenAI()
+            except ImportError:
+                return None
+        return None
+
+    def _init_clients(self) -> None:
+        for attr in _CLOUD_CLIENT_ATTRS:
+            object.__setattr__(self, attr, self._build_client(attr))
+
+    def __getattr__(self, name: str) -> Any:
+        # Triggered only when *name* is not yet in ``__dict__``.
+        if name in _CLOUD_CLIENT_ATTRS:
+            client = self._build_client(name)
+            object.__setattr__(self, name, client)
+            return client
+        raise AttributeError(name)
 
     def _prepare_anthropic_messages(
         self,
@@ -2213,27 +2213,38 @@ class CloudEngine(InferenceEngine):
             async for chunk in self._stream_full_openai(messages, **kw):
                 yield chunk
 
+    def _client_available(self, attr: str) -> bool:
+        """True if client *attr* is (or would be) available, without building it."""
+        if attr in self.__dict__:
+            return self.__dict__[attr] is not None
+        env_keys, module = _CLOUD_PROVIDER_MODULES[attr]
+        return any(os.environ.get(k) for k in env_keys) and _cloud_module_available(
+            module
+        )
+
     def list_models(self) -> List[str]:
+        # Availability only: never build clients here (importing google.genai
+        # on the main thread would stall discovery/startup for seconds).
         models: List[str] = []
-        if self._openai_client is not None:
+        if self._client_available("_openai_client"):
             models.extend(_OPENAI_MODELS)
-        if self._anthropic_client is not None:
+        if self._client_available("_anthropic_client"):
             models.extend(_ANTHROPIC_MODELS)
-        if self._google_client is not None:
+        if self._client_available("_google_client"):
             models.extend(_GOOGLE_MODELS)
-        if self._openrouter_client is not None:
+        if self._client_available("_openrouter_client"):
             models.extend(_OPENROUTER_POPULAR)
-        if self._atlascloud_client is not None:
+        if self._client_available("_atlascloud_client"):
             models.extend(_ATLASCLOUD_POPULAR)
-        if self._minimax_client is not None:
+        if self._client_available("_minimax_client"):
             models.extend(_MINIMAX_MODELS)
-        if self._deepseek_client is not None:
+        if self._client_available("_deepseek_client"):
             models.extend(_DEEPSEEK_MODELS)
-        if self._codex_client is not None:
+        if self._client_available("_codex_client"):
             models.extend(_CODEX_MODELS)
-        if self._groq_client is not None:
+        if self._client_available("_groq_client"):
             models.extend(_GROQ_MODELS)
-        if self._cerebras_client is not None:
+        if self._client_available("_cerebras_client"):
             models.extend(_CEREBRAS_MODELS)
         return models
 
@@ -2286,58 +2297,21 @@ class CloudEngine(InferenceEngine):
         return self._client_for_model(model) is not None
 
     def health(self) -> bool:
-        return (
-            self._openai_client is not None
-            or self._anthropic_client is not None
-            or self._google_client is not None
-            or self._openrouter_client is not None
-            or self._atlascloud_client is not None
-            or self._minimax_client is not None
-            or self._deepseek_client is not None
-            or self._codex_client is not None
-            or self._groq_client is not None
-            or self._cerebras_client is not None
-        )
+        """Cheap readiness check: never imports provider SDKs."""
+        return any(self._client_available(attr) for attr in _CLOUD_CLIENT_ATTRS)
 
     def close(self) -> None:
-        if self._openai_client is not None:
-            if hasattr(self._openai_client, "close"):
-                self._openai_client.close()
-            self._openai_client = None
-        if self._anthropic_client is not None:
-            if hasattr(self._anthropic_client, "close"):
-                self._anthropic_client.close()
-            self._anthropic_client = None
-        if self._google_client is not None:
-            self._google_client = None
-        if self._openrouter_client is not None:
-            if hasattr(self._openrouter_client, "close"):
-                self._openrouter_client.close()
-            self._openrouter_client = None
-        if self._atlascloud_client is not None:
-            if hasattr(self._atlascloud_client, "close"):
-                self._atlascloud_client.close()
-            self._atlascloud_client = None
-        if self._minimax_client is not None:
-            if hasattr(self._minimax_client, "close"):
-                self._minimax_client.close()
-            self._minimax_client = None
-        # The DeepSeek client was never released here, so its httpx pool
-        # outlived close() (every other provider client is dropped).
-        if self._deepseek_client is not None:
-            if hasattr(self._deepseek_client, "close"):
-                self._deepseek_client.close()
-            self._deepseek_client = None
-        if self._codex_client is not None:
-            self._codex_client = None
-        if self._groq_client is not None:
-            if hasattr(self._groq_client, "close"):
-                self._groq_client.close()
-            self._groq_client = None
-        if self._cerebras_client is not None:
-            if hasattr(self._cerebras_client, "close"):
-                self._cerebras_client.close()
-            self._cerebras_client = None
+        # Only close clients that were actually built; never trigger lazy init.
+        for attr in _CLOUD_CLIENT_ATTRS:
+            if attr not in self.__dict__:
+                continue
+            client = self.__dict__.get(attr)
+            if client is not None and hasattr(client, "close"):
+                try:
+                    client.close()
+                except Exception:
+                    pass
+            object.__setattr__(self, attr, None)
 
 
 __all__ = ["CloudEngine", "PRICING", "_annotate_anthropic_cache", "estimate_cost"]

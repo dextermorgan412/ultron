@@ -2,12 +2,183 @@
 
 from __future__ import annotations
 
+import importlib
 import sys
 
 import click
 
 import ultron
 from ultron.cli.scan_cmd import scan
+
+# Command name -> "module:attribute". Each command module is imported only when
+# that command (or --help's listener, or the command itself) is actually used.
+# Previously every module was imported eagerly at CLI startup, so `ultron serve`
+# paid ~10s for torch/transformers/openai pulled in by unrelated commands
+# (digest -> agents -> tools -> faiss -> torch). Keep this mapping free of
+# imports: it is the hot path for every CLI invocation.
+_LAZY_COMMANDS: dict[str, str] = {
+    "_bootstrap": "ultron.cli._bootstrap:bootstrap_cmd",
+    "add": "ultron.cli.add_cmd:add",
+    "agents": "ultron.cli.agent_cmd:agent",
+    "ask": "ultron.cli.ask:ask",
+    "auth": "ultron.cli.auth_cmd:auth",
+    "bench": "ultron.cli.bench_cmd:bench",
+    "channel": "ultron.cli.channel_cmd:channel",
+    "channels": "ultron.cli.channels_cmd:channels",
+    "chat": "ultron.cli.chat_cmd:chat",
+    "compose": "ultron.cli.compose_cmd:compose",
+    "config": "ultron.cli.config_cmd:config",
+    "connect": "ultron.cli.connect_cmd:connect",
+    "start": "ultron.cli.daemon_cmd:start",
+    "stop": "ultron.cli.daemon_cmd:stop",
+    "restart": "ultron.cli.daemon_cmd:restart",
+    "status": "ultron.cli.daemon_cmd:status",
+    "digest": "ultron.cli.digest_cmd:digest",
+    "doctor": "ultron.cli.doctor_cmd:doctor",
+    "eval": "ultron.cli.eval_cmd:eval_group",
+    "feedback": "ultron.cli.feedback_cmd:feedback_group",
+    "gateway": "ultron.cli.gateway_cmd:gateway",
+    "gui": "ultron.cli.gui_cmd:gui",
+    "host": "ultron.cli.host_cmd:host",
+    "init": "ultron.cli.init_cmd:init",
+    "memory": "ultron.cli.memory_cmd:memory",
+    "mine": "ultron.cli.mine_cmd:mine",
+    "model": "ultron.cli.model:model",
+    "operators": "ultron.cli.operators_cmd:operators",
+    "optimize": "ultron.cli.optimize_cmd:optimize_group",
+    "pearl": "ultron.cli.pearl_cmd:pearl",
+    "quickstart": "ultron.cli.quickstart_cmd:quickstart",
+    "registry": "ultron.cli.registry_cmd:registry",
+    "remote": "ultron.cli.remote_cmd:remote",
+    "scheduler": "ultron.cli.scheduler_cmd:scheduler",
+    "self-update": "ultron.cli.self_update_cmd:self_update",
+    "serve": "ultron.cli.serve:serve",
+    "skill": "ultron.cli.skill_cmd:skill",
+    "telemetry": "ultron.cli.telemetry_cmd:telemetry",
+    "tool": "ultron.cli.tool_cmd:tool",
+    "vault": "ultron.cli.vault_cmd:vault",
+    "workflow": "ultron.cli.workflow_cmd:workflow",
+    "centres": "ultron.cli.centres_cmd:centres",
+    "deep-research-setup": "ultron.cli.deep_research_setup_cmd:deep_research_setup",
+    "research": "ultron.cli.deep_research_setup_cmd:deep_research_setup",
+    "tunnel": "ultron.cli.tunnel_cmd:tunnel",
+    "selfheal": "ultron.cli.selfheal_cmd:selfheal",
+    "repair": "ultron.cli.selfheal_cmd:selfheal",
+}
+
+
+# Short descriptions shown by ``ultron --help`` without importing each module.
+_LAZY_HELP: dict[str, str] = {
+    "_bootstrap": "Bootstrap first-run state.",
+    "add": "Add a provider, model, or tool.",
+    "agents": "Manage managed agents.",
+    "ask": "Ask a single question and print the answer.",
+    "auth": "Passkey login for public access (set, clear, status).",
+    "bench": "Benchmark an engine or model.",
+    "channel": "Manage a messaging channel.",
+    "channels": "List and manage channels.",
+    "chat": "Interactive chat in the terminal.",
+    "compose": "Run a workflow described in YAML.",
+    "config": "Inspect or edit ULTRON configuration.",
+    "connect": "Connect accounts and credentials.",
+    "start": "Start the ULTRON API daemon.",
+    "stop": "Stop the ULTRON API daemon.",
+    "restart": "Restart the ULTRON API daemon.",
+    "status": "Show daemon status.",
+    "digest": "Morning digest and briefing commands.",
+    "doctor": "Diagnose engines, models, speech, and setup.",
+    "eval": "Run evaluations.",
+    "feedback": "Send or manage feedback.",
+    "gateway": "Run the channel gateway.",
+    "gui": "Start the graphical HUD and API.",
+    "host": "Host an OpenAI-compatible endpoint.",
+    "init": "Initialise configuration and models.",
+    "memory": "Inspect and search ULTRON memory.",
+    "mine": "Mine local data for insights.",
+    "model": "List, pull, or switch models.",
+    "operators": "Manage operators.",
+    "optimize": "Optimise prompts and routing.",
+    "pearl": "Pearl knowledge tools.",
+    "quickstart": "Guided first-time setup.",
+    "registry": "Inspect the capability registry.",
+    "remote": "Tailscale remote and public access.",
+    "scheduler": "Manage scheduled jobs.",
+    "self-update": "Update ULTRON.",
+    "serve": "Start the OpenAI-compatible API server.",
+    "skill": "Manage skills.",
+    "telemetry": "Inspect telemetry and usage.",
+    "tool": "Run or list tools.",
+    "vault": "Knowledge Vault commands.",
+    "workflow": "Multi-step workflow commands.",
+    "centres": "Advanced centres (OSINT, research, devices, security).",
+    "deep-research-setup": "Set up deep research.",
+    "research": "Set up deep research.",
+    "tunnel": "Tunnel public access.",
+    "selfheal": "Auto-diagnose and repair ULTRON services.",
+    "repair": "Alias for selfheal (auto-repair services).",
+}
+
+
+class _LazyGroup(click.Group):
+    """Click group whose subcommands are imported on first use."""
+
+    def __init__(self, *args, lazy_commands: dict[str, str] | None = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._lazy_commands: dict[str, str] = dict(lazy_commands or {})
+
+    def get_command(self, ctx: click.Context, cmd_name: str):
+        command = super().get_command(ctx, cmd_name)
+        if command is not None:
+            return command
+        target = self._lazy_commands.get(cmd_name)
+        if not target:
+            return None
+        module_name, attr = target.split(":", 1)
+        try:
+            module = importlib.import_module(module_name)
+            command = getattr(module, attr)
+        except Exception as exc:  # optional extras may not be installed
+            raise click.ClickException(
+                f"Command '{cmd_name}' is unavailable: {exc}"
+            ) from exc
+        self.add_command(command, cmd_name)
+        return command
+
+    def list_commands(self, ctx: click.Context) -> list[str]:
+        names = set(super().list_commands(ctx)) | set(self._lazy_commands)
+        return sorted(names)
+
+    def format_commands(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
+        """List commands from static help text so ``--help`` stays instant."""
+        rows: list[tuple[str, str]] = []
+        for name in self.list_commands(ctx):
+            target = self._lazy_commands.get(name)
+            if target:
+                if name.startswith("_"):
+                    continue
+                rows.append((name, _LAZY_HELP.get(name, "")))
+                continue
+            command = super().get_command(ctx, name)
+            if command is None or getattr(command, "hidden", False):
+                continue
+            rows.append((name, command.get_short_help_str(limit=60)))
+        if rows:
+            with formatter.section("Commands"):
+                formatter.write_dl(rows)
+
+
+class _LazyCommandDict(dict):
+    """``cli.commands`` facade: ``commands["serve"]`` loads on demand."""
+
+    def __init__(self, group: "_LazyGroup"):
+        super().__init__()
+        self._group = group
+
+    def __missing__(self, key: str):
+        command = self._group.get_command(None, key)  # type: ignore[arg-type]
+        if command is None:
+            raise KeyError(key)
+        return command
 
 
 def _invoked_command(argv: list[str]) -> str:
@@ -35,8 +206,10 @@ def _should_skip_update_check(ctx: click.Context, argv: list[str]) -> bool:
 
 
 @click.group(
-    help="Ultron — modular AI assistant backend",
+    help="Ultron - modular AI assistant backend",
     invoke_without_command=True,
+    cls=_LazyGroup,
+    lazy_commands=_LAZY_COMMANDS,
 )
 @click.version_option(version=ultron.__version__, prog_name="ultron")
 @click.option("--verbose", is_flag=True, default=False, help="Enable debug logging")
@@ -95,117 +268,8 @@ def cli(ctx: click.Context, verbose: bool, quiet: bool, pick_model_bare: bool) -
         check_and_route(ctx)
 
 
+cli.commands = _LazyCommandDict(cli)
 cli.add_command(scan, "scan")
-if not _DATA_BOUNDARY_BOOTSTRAP:
-    from ultron.cli._bootstrap import bootstrap_cmd
-    from ultron.cli.add_cmd import add
-    from ultron.cli.agent_cmd import agent
-    from ultron.cli.ask import ask
-    from ultron.cli.bench_cmd import bench
-    from ultron.cli.channel_cmd import channel
-    from ultron.cli.channels_cmd import channels
-    from ultron.cli.centres_cmd import centres
-    from ultron.cli.chat_cmd import chat
-    from ultron.cli.compose_cmd import compose
-    from ultron.cli.config_cmd import config
-    from ultron.cli.connect_cmd import connect
-    from ultron.cli.daemon_cmd import restart, start, status, stop
-    from ultron.cli.digest_cmd import digest
-    from ultron.cli.doctor_cmd import doctor
-    from ultron.cli.eval_cmd import eval_group
-    from ultron.cli.feedback_cmd import feedback_group
-    from ultron.cli.gateway_cmd import gateway
-    from ultron.cli.gui_cmd import gui
-    from ultron.cli.host_cmd import host
-    from ultron.cli.init_cmd import init
-    from ultron.cli.memory_cmd import memory
-    from ultron.cli.mine_cmd import mine
-    from ultron.cli.model import model
-    from ultron.cli.operators_cmd import operators
-    from ultron.cli.optimize_cmd import optimize_group
-    from ultron.cli.pearl_cmd import pearl
-    from ultron.cli.quickstart_cmd import quickstart
-    from ultron.cli.registry_cmd import registry
-    from ultron.cli.remote_cmd import remote
-    from ultron.cli.scheduler_cmd import scheduler
-    from ultron.cli.self_update_cmd import self_update
-    from ultron.cli.serve import serve
-    from ultron.cli.skill_cmd import skill
-    from ultron.cli.telemetry_cmd import telemetry
-    from ultron.cli.tool_cmd import tool
-    from ultron.cli.vault_cmd import vault
-    from ultron.cli.workflow_cmd import workflow
-
-    cli.add_command(init, "init")
-    cli.add_command(ask, "ask")
-    cli.add_command(chat, "chat")
-    cli.add_command(serve, "serve")
-    cli.add_command(model, "model")
-    cli.add_command(memory, "memory")
-    cli.add_command(mine, "mine")
-    cli.add_command(pearl, "pearl")
-    cli.add_command(telemetry, "telemetry")
-    cli.add_command(bench, "bench")
-    cli.add_command(channel, "channel")
-    cli.add_command(channels, "channels")
-    cli.add_command(scheduler, "scheduler")
-    cli.add_command(doctor, "doctor")
-    cli.add_command(agent, "agents")
-    cli.add_command(workflow, "workflow")
-    cli.add_command(skill, "skill")
-    cli.add_command(start, "start")
-    cli.add_command(stop, "stop")
-    cli.add_command(restart, "restart")
-    cli.add_command(status, "status")
-    cli.add_command(vault, "vault")
-    cli.add_command(add, "add")
-    cli.add_command(operators, "operators")
-    cli.add_command(eval_group, "eval")
-    cli.add_command(host, "host")
-    cli.add_command(quickstart, "quickstart")
-    cli.add_command(optimize_group, "optimize")
-    cli.add_command(feedback_group, "feedback")
-    cli.add_command(compose, "compose")
-    cli.add_command(gateway, "gateway")
-    cli.add_command(gui, "gui")
-    cli.add_command(tool, "tool")
-    cli.add_command(registry, "registry")
-    cli.add_command(config, "config")
-    cli.add_command(connect, "connect")
-    cli.add_command(digest, "digest")
-    cli.add_command(centres, "centres")
-    cli.add_command(remote, "remote")
-
-    # Deep Research setup pulls the ingestion pipeline (embeddings/numpy). Guard
-    # it so an import-time dependency failure cannot take down the whole CLI.
-    try:
-        from ultron.cli.deep_research_setup_cmd import deep_research_setup
-
-        cli.add_command(deep_research_setup, "deep-research-setup")
-        cli.add_command(deep_research_setup, "research")
-    except Exception as _dr_exc:
-        import logging as _logging
-
-        _logging.getLogger(__name__).debug(
-            "deep-research command unavailable: %s", _dr_exc
-        )
-    cli.add_command(self_update, "self-update")
-    cli.add_command(bootstrap_cmd, "_bootstrap")
-
-    # Gateway CLI commands (lazy import to avoid pulling starlette)
-    try:
-        from ultron.cli.auth_cmd import auth
-
-        cli.add_command(auth, "auth")
-    except ImportError:
-        pass
-
-    try:
-        from ultron.cli.tunnel_cmd import tunnel
-
-        cli.add_command(tunnel, "tunnel")
-    except ImportError:
-        pass
 
 
 def main() -> None:

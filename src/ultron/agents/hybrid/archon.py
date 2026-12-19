@@ -169,6 +169,9 @@ def _get_anthropic_web_search() -> Optional[Dict[str, Any]]:
 
 def _make_local_generator(local_endpoint: str, local_model: str):
     """Archon custom-generator signature: (model, messages, max_tokens, temperature) -> str."""
+    from ultron.agents.hybrid._openai_retry import patch_openai_globally
+
+    patch_openai_globally()
     from openai import OpenAI
 
     client = OpenAI(base_url=local_endpoint, api_key="EMPTY")
@@ -225,6 +228,9 @@ def _wrap_archon_cloud_generators() -> None:
     with token-tallying wrappers. GENERATE_MAP holds function references;
     we update them in place so Ranker/Fuser see the wrapped versions."""
     import anthropic as _anth
+    from ultron.agents.hybrid._openai_retry import patch_openai_globally
+
+    patch_openai_globally()
     from openai import OpenAI as _OAI
 
     def gen_openai(model, messages, max_tokens=2048, temperature=0.7, **_kw):  # type: ignore[no-untyped-def]
