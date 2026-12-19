@@ -75,13 +75,13 @@ def test_render_selects_cloud_engine_through_the_serve_cli(tmp_path: Path) -> No
         "--engine",
         "cloud",
         "--model",
-        "gpt-4o-mini",
+        "groq/openai/gpt-oss-120b",
     ]
     parsed = serve.make_context("serve", args[1:])
     assert parsed.params["host"] == "0.0.0.0"
     assert parsed.params["port"] == 10000
     assert parsed.params["engine_key"] == "cloud"
-    assert parsed.params["model_name"] == "gpt-4o-mini"
+    assert parsed.params["model_name"] == "groq/openai/gpt-oss-120b"
     assert "OPENJARVIS_ENGINE" not in _env_vars(service)
     assert _env_vars(service)["PORT"] == {"key": "PORT", "value": "10000"}
 
@@ -130,18 +130,20 @@ def test_render_public_bind_generates_an_api_key() -> None:
     }
 
 
-def test_render_contract_requires_one_supported_cloud_provider() -> None:
+def test_render_contract_requires_supported_cloud_providers_and_passkey() -> None:
     service = _service()
     env = _env_vars(service)
 
     assert service["runtime"] == "docker"
     assert service["dockerfilePath"] == "./deploy/docker/Dockerfile"
     assert service["healthCheckPath"] == "/health"
-    assert env["OPENAI_API_KEY"] == {"key": "OPENAI_API_KEY", "sync": False}
+    assert env["GROQ_API_KEY"] == {"key": "GROQ_API_KEY", "sync": False}
+    assert env["GEMINI_API_KEY"] == {"key": "GEMINI_API_KEY", "sync": False}
+    assert env["ULTRON_PASSKEY"] == {"key": "ULTRON_PASSKEY", "sync": False}
     # Every sync:false entry is mandatory during initial Blueprint creation.
     assert [
         item["key"] for item in service["envVars"] if item.get("sync") is False
-    ] == ["OPENAI_API_KEY"]
+    ] == ["GROQ_API_KEY", "GEMINI_API_KEY", "ULTRON_PASSKEY"]
 
 
 def test_render_free_tier_ephemeral_storage_is_explicitly_documented() -> None:

@@ -6,11 +6,33 @@ through these helpers to ensure consistent, restrictive permissions.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import tempfile
 from pathlib import Path
 from typing import Any
+
+# Filesystems without POSIX permission bits (Docker Desktop bind mounts,
+# CIFS/NFS shares, some container volumes) reject chmod. Startup must not
+# crash there -- the file is still usable, just without owner-only mode bits.
+_CHMOD_IGNORED_ERRNOS = frozenset(
+    {
+        errno.EPERM,
+        errno.EACCES,
+        errno.EROFS,
+        errno.EINVAL,
+        getattr(errno, "ENOTSUP", errno.EINVAL),
+    }
+)
+
+
+def _best_effort_chmod(target: Any, mode: int) -> None:
+    try:
+        os.chmod(target, mode)
+    except OSError as exc:
+        if exc.errno not in _CHMOD_IGNORED_ERRNOS:
+            raise
 
 
 def secure_mkdir(path: Path, mode: int = 0o700) -> Path:
@@ -20,7 +42,7 @@ def secure_mkdir(path: Path, mode: int = 0o700) -> Path:
     target directory (even if it already exists).
     """
     path.mkdir(parents=True, exist_ok=True)
-    os.chmod(path, mode)
+    _best_effort_chmod(path, mode)
     return path
 
 
@@ -33,7 +55,7 @@ def secure_create(path: Path, mode: int = 0o600) -> Path:
     secure_mkdir(path.parent, mode=0o700)
     if not path.exists():
         path.touch()
-    os.chmod(path, mode)
+    _best_effort_chmod(path, mode)
     return path
 
 
@@ -60,13 +82,17 @@ def secure_write_text(
     temporary_path = Path(temporary_name)
     try:
         if hasattr(os, "fchmod"):
-            os.fchmod(fd, mode)
+            try:
+                os.fchmod(fd, mode)
+            except OSError as exc:
+                if exc.errno not in _CHMOD_IGNORED_ERRNOS:
+                    raise
         with os.fdopen(fd, "w", encoding=encoding) as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary_path, path)
-        os.chmod(path, mode)
+        _best_effort_chmod(path, mode)
     except Exception:
         try:
             os.close(fd)
