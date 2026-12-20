@@ -1,0 +1,71 @@
+# ULTRON cloud image — fast, deterministic builds for managed free hosts
+# (Render) and other Linux x86_64 Docker servers.
+#
+# Unlike deploy/docker/Dockerfile (the full from-source build used for
+# desktop/VPS installs), this image does not compile Rust or Node during the
+# platform build:
+#   * the Python web UI is prebuilt in src/ultron/server/static/
+#   * the native openjarvis_rust extension for CPython 3.12 / linux-amd64 is
+#     committed under deploy/cloud/prebuilt/python312-linux-amd64/
+# That turns a 10-25 minute cold platform build into a ~2 minute dependency
+# install, which fits comfortably inside free-tier build workers.
+#
+# Rebuild the two prebuilt artifacts (from a machine with Docker) whenever the
+# frontend or rust/ changes:
+#   docker build -f deploy/docker/Dockerfile -t ultron-source-build .
+#   cid=$(docker create ultron-source-build)
+#   docker cp $cid:/app/src/ultron/server/static/. src/ultron/server/static/
+#   docker cp $cid:/usr/local/lib/python3.12/site-packages/openjarvis_rust \
+#     deploy/cloud/prebuilt/python312-linux-amd64/
+#   docker rm $cid
+
+# Stage 1: Python package + prebuilt UI + prebuilt native extension
+FROM python:3.12.16-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df AS builder
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Install dependencies from the committed lockfile (cached layer).
+COPY pyproject.toml uv.lock README.md ./
+RUN pip install --no-cache-dir uv && \
+    uv export --frozen --no-dev --extra server --no-emit-project > requirements.txt && \
+    uv pip install --system --no-deps -r requirements.txt
+
+# Source (includes the prebuilt frontend static assets) and force-include
+# paths declared in pyproject.toml.
+COPY src/ src/
+COPY scripts/install scripts/install
+COPY deploy/windows deploy/windows
+COPY configs/ultron/examples configs/ultron/examples
+
+RUN uv pip install --system --no-deps .
+
+# Prebuilt native extension (same Python 3.12 / glibc base image as runtime).
+COPY deploy/cloud/prebuilt/python312-linux-amd64/openjarvis_rust \
+    /usr/local/lib/python3.12/site-packages/openjarvis_rust
+RUN python3 -c "import openjarvis_rust; print('openjarvis_rust ok')"
+
+# Stage 2: Runtime
+FROM python:3.12.16-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df
+
+COPY --from=builder /usr/local /usr/local
+COPY --from=builder /app /app
+WORKDIR /app
+
+RUN groupadd --system --gid 10001 openjarvis && \
+    useradd --system --uid 10001 --gid openjarvis \
+        --create-home --home-dir /home/openjarvis openjarvis
+ENV HOME=/home/openjarvis
+# Managed-host mode: platform restarts replace local self-heal child spawning
+# and there is no desktop HUD/OmniRoute/Tailscale sidecar in the container.
+ENV ULTRON_CLOUD=1
+ENV PYTHONUNBUFFERED=1
+USER openjarvis
+
+EXPOSE 8000
+
+ENTRYPOINT ["ultron"]
+CMD ["serve", "--host", "0.0.0.0", "--port", "8000"]

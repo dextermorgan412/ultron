@@ -292,11 +292,36 @@ def serve(
     )
     resolved = get_engine(config, engine_key, model=selection_model)
     if resolved is None:
-        console.print(
-            "[red bold]No inference engine available.[/red bold]\n\n"
-            "Make sure an engine is running."
+        _cloud_env = any(
+            (os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}
+            for name in ("ULTRON_CLOUD", "OPENJARVIS_CLOUD")
         )
-        sys.exit(1)
+        if _cloud_env and engine_key == "cloud":
+            # Managed-host deploy with no provider key configured yet. Stay up
+            # so the platform reports the service as Live (login page and
+            # /health work) and every chat request explains exactly which
+            # environment variable is missing instead of crash-looping.
+            from ultron.engine.unconfigured import (
+                CONFIG_ERROR_MESSAGE,
+                UnconfiguredEngine,
+            )
+
+            logger.error("%s", CONFIG_ERROR_MESSAGE)
+            console.print(
+                "[red bold]ULTRON cloud has no AI provider key configured.[/red bold]\n"
+                "Add GROQ_API_KEY in your hosting provider's Environment settings, "
+                "then redeploy. Serving the login page meanwhile."
+            )
+            resolved = (
+                "cloud",
+                UnconfiguredEngine(selection_model or ""),
+            )
+        else:
+            console.print(
+                "[red bold]No inference engine available.[/red bold]\n\n"
+                "Make sure an engine is running."
+            )
+            sys.exit(1)
 
     engine_name, engine = resolved
     _phase("engine")

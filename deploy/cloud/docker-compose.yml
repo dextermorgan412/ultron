@@ -5,7 +5,7 @@ services:
   ultron:
     build:
       context: ../..
-      dockerfile: deploy/docker/Dockerfile
+      dockerfile: deploy/docker/Dockerfile.cloud
     image: ultron:cloud
     container_name: ultron
     restart: unless-stopped

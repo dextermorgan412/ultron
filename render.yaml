@@ -14,7 +14,12 @@ services:
     runtime: docker
     plan: free
     region: oregon
-    dockerfilePath: ./deploy/docker/Dockerfile
+    # Slim cloud image: ships the prebuilt web UI + prebuilt openjarvis_rust
+    # extension so Render does not compile Rust/Node on every deploy (cold
+    # builds finish in a few minutes instead of timing out or running out of
+    # build-worker resources). The full from-source build stays in
+    # deploy/docker/Dockerfile for local/VPS use.
+    dockerfilePath: ./deploy/docker/Dockerfile.cloud
     dockerContext: .
     # Preserve the image entrypoint (`ultron`) and run the API on Render's
     # fixed port. Groq serves the default model through the cloud engine, so
