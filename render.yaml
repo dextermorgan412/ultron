@@ -24,7 +24,13 @@ services:
     # Preserve the image entrypoint (`ultron`) and run the API on Render's
     # fixed port. Groq serves the default model through the cloud engine, so
     # no local GPU/model is required.
-    dockerCommand: serve --host 0.0.0.0 --port 10000 --engine cloud --model groq/openai/gpt-oss-120b
+    # Render's dockerCommand REPLACES the image's ENTRYPOINT/CMD (it is NOT
+    # appended to the Dockerfile entrypoint), so the `ultron` binary must be
+    # named explicitly. Invoke it through a shell to expand Render's PORT;
+    # without this the container tries to exec a file called `serve` and the
+    # deploy fails immediately. The Dockerfile's own CMD stays port 8000 for
+    # Docker Compose/VPS use.
+    dockerCommand: /bin/sh -c "exec ultron serve --host 0.0.0.0 --port ${PORT:-10000} --engine cloud --model groq/openai/gpt-oss-120b"
     healthCheckPath: /health
     autoDeploy: true
     envVars:
