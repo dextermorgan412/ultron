@@ -68,4 +68,8 @@ USER openjarvis
 EXPOSE 8000
 
 ENTRYPOINT ["ultron"]
-CMD ["serve", "--host", "0.0.0.0", "--port", "8000"]
+# Render runs this exec-form CMD untouched (no dockerCommand override). PORT
+# matches Render's fixed port and the blueprint's PORT=10000 env var. Groq
+# serves the default model through the cloud engine, so no local GPU/model is
+# required. Docker Compose overrides CMD with port 8000 for the VPS stack.
+CMD ["serve", "--host", "0.0.0.0", "--port", "10000", "--engine", "cloud", "--model", "groq/openai/gpt-oss-120b"]

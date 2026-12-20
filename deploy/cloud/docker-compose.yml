@@ -8,6 +8,9 @@ services:
       dockerfile: deploy/docker/Dockerfile.cloud
     image: ultron:cloud
     container_name: ultron
+    # The cloud image's default CMD targets Render's port 10000; the VPS
+    # stack keeps port 8000 (matches ULTRON_PORT and the healthcheck below).
+    command: ["serve", "--host", "0.0.0.0", "--port", "8000", "--engine", "cloud", "--model", "groq/openai/gpt-oss-120b"]
     restart: unless-stopped
     env_file:
       - .env
